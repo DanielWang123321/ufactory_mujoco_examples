@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import yaml
 from scipy.spatial.transform import Rotation
-from ufactory_mujoco.path_planning import PlanningError, path_length
+from ufactory_mujoco.path_planning import PlanningError
 
 from common.sim import TaskError
 from examples.obstacle_avoidance import manipulation as m
@@ -282,7 +282,7 @@ def test_loaded_seed_stability_and_independent_edge_validation(seed, plans, load
     assert report["planned_min_clearance_m"] >= 0.01
     assert report["planned_gripper_internal_min_clearance_m"] >= 0.005
     assert np.array_equal(plan.path[[0, -1]], plan.raw_path[[0, -1]])
-    assert path_length(plan.path) <= path_length(plan.raw_path) + 1e-9
+    assert p.path_length(plan.path) <= p.path_length(plan.raw_path) + 1e-9
     assert np.max(np.abs(plan.trajectory.qd)) <= 0.65 + 1e-6
     assert np.max(np.abs(plan.trajectory.qdd)) <= 2 + 1e-6
 
@@ -412,7 +412,7 @@ def test_unobstructed_and_identical_endpoints(loaded_start):
     direct = p.plan_motion(p.Options(), report, scene=spec, checker=checker, q_start=qpos[:6])
     assert len(direct.path) == 2 and not report["baseline_collides"]
     identical = p.plan_motion(replace(p.Options(), goal_pose=p.START_POSE), {})
-    assert path_length(identical.path) == pytest.approx(0)
+    assert p.path_length(identical.path) == pytest.approx(0)
 
 
 @pytest.mark.parametrize("seed", [0, 1])

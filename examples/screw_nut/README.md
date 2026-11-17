@@ -42,6 +42,7 @@ The collision model of the screw has 12 helical ridges (2.4 mm pitch) and the nu
 1. Capture one RGB-D frame and detect the nut and the screw (foreground segmentation against the green table mat + depth).
 2. Run the task in the calibrated digital twin. Every sample of the 50 Hz joint stream is checked for joint limits, collisions, wrist-camera height ≥ 88 mm above the table, and joint step ≤ 0.15 rad.
 3. `sdk-sim` replays the stream in the controller's simulation mode. `real`:
+   - if the starting camera height is below the stereo overview threshold (for example at the initial `Z_tcp = 150 mm` pose), safely lifts to an overview pose (`z_cam = 480 mm` for D435, `360 mm` for Gemini) before capturing, and still returns to the original starting pose on completion;
    - re-measures the nut and the screw with the camera directly above each (`330 mm` for D435, `250 mm` for Gemini), and replans;
    - grasps with 25 % force; aborts if the measured gap is < 12 mm (empty grasp);
    - before each J6 rewind, requires the gripper to open ≥ 42 mm (clear of the flange);

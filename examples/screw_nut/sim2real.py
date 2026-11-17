@@ -73,6 +73,11 @@ from .perception import (
 
 MIN_CAMERA_TABLE_CLEARANCE_M = 0.088
 MAX_JOINT_STEP_RAD = 0.15
+MIN_OVERVIEW_CAM_Z_M = 0.280
+MIN_OVERVIEW_CAM_Z_REALSENSE_M = 0.380
+OVERVIEW_CAM_Z_M = 0.360
+OVERVIEW_CAM_Z_REALSENSE_M = 0.480
+OVERVIEW_TARGET_XY: tuple[float, float] = (0.38, -0.04)
 CAM_HOVER_Z_M = 0.250
 CAM_HOVER_Z_REALSENSE_M = 0.330
 MIN_VALID_NUT_GRASP_GAP_MM = 12.0  # below: empty grasp
@@ -88,7 +93,8 @@ REAL_OPEN_FORCE_PCT = 50.0
 Z_ADAPT_MIN_STEP_M = 0.0035
 Z_ADAPT_MAX_STEP_M = 0.0050
 MAX_Z_ADAPT_RETRIES_PER_STROKE = 3
-MAX_ADAPTIVE_EXTRA_STROKES = 3
+MAX_ADAPTIVE_EXTRA_STROKES = 4
+REAL_INITIAL_PILOT_Z_OFFSET_M = 0.0055  # real M12 threads engage at nut_bottom ~43 mm (TCP ~52 mm)
 DEFAULT_EXEC_LOG_PATH = BUILD_DIR / "screw_nut" / "real_execution.log"
 
 
@@ -253,12 +259,71 @@ def build_shadow_stream(
     return np.vstack(chunks)
 
 
+def _validate_joint_stream(
+    checker: CollisionChecker,
+    stream: np.ndarray,
+    x_flange_cam: np.ndarray,
+    *,
+    table_z_m: float = 0.0,
+    initial_min_cam_z_m: float = float("inf"),
+) -> tuple[float, float, float, list[str]]:
+    """Validate joint limits, collisions, wrist-camera table clearance, and joint step size."""
+    failures: list[str] = []
+    min_cam_z_m = float(initial_min_cam_z_m)
+    min_col_dist_m = float("inf")
+    max_step_rad = float(np.max(np.abs(np.diff(stream, axis=0)))) if len(stream) > 1 else 0.0
+
+    fk_data = mujoco.MjData(checker.model)
+    for idx, q_sample in enumerate(stream):
+        if np.any(q_sample < checker.q_lo - 1e-6) or np.any(q_sample > checker.q_hi + 1e-6):
+            failures.append(f"stream sample #{idx} exceeds the joint limits")
+            break
+        dist = float(checker.min_distance(q_sample))
+        min_col_dist_m = min(min_col_dist_m, dist)
+        if checker.in_collision(q_sample):
+            failures.append(f"stream sample #{idx} is in collision (min_dist={dist * 1000:.2f} mm)")
+            break
+        fk_data.qpos[:6] = q_sample
+        mujoco.mj_forward(checker.model, fk_data)
+        t_cam = flange_pose(checker.model, fk_data) @ x_flange_cam
+        min_cam_z_m = min(min_cam_z_m, float(t_cam[2, 3]) - float(table_z_m))
+
+    if min_cam_z_m < MIN_CAMERA_TABLE_CLEARANCE_M:
+        failures.append(
+            f"wrist camera {min_cam_z_m * 1000:.1f} mm above the table "
+            f"(< {MIN_CAMERA_TABLE_CLEARANCE_M * 1000:.1f} mm)"
+        )
+    if max_step_rad > MAX_JOINT_STEP_RAD:
+        failures.append(f"joint step {max_step_rad:.4f} rad > {MAX_JOINT_STEP_RAD} rad")
+    return min_cam_z_m, min_col_dist_m, max_step_rad, failures
+
+
+def _checked_camera_stream(
+    q_start: np.ndarray,
+    q_target: np.ndarray,
+    *,
+    calibration: KinematicsCalibration | None,
+    handeye_path: str | Path,
+    table_z_m: float = 0.0,
+) -> np.ndarray:
+    """Validate a camera-lookdown move for limits, collisions, table clearance, and step size."""
+    handeye = load_handeye_calibration(handeye_path)
+    x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
+    checker = make_screw_nut_collision_checker(calibration)
+    stream = interpolate_waypoint_chain(q_start, [q_target], soft_landing=True)
+    _, _, _, failures = _validate_joint_stream(checker, stream, x_flange_cam, table_z_m=table_z_m)
+    if failures:
+        raise SafetyGateError(f"Camera move rejected by safety check: {'; '.join(failures)}")
+    return stream
+
+
 def run_digital_twin_preflight(
     nut_pose: NutPoseEstimate,
     screw_pose: ScrewPoseEstimate,
     *,
     thread_turns: float = task.DEFAULT_THREAD_TURNS,
     q_init: np.ndarray,
+    q_return: np.ndarray | None = None,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
     headless: bool = False,
@@ -272,7 +337,6 @@ def run_digital_twin_preflight(
     recorded_wps = task.ScrewNutWaypoints()
     failures: list[str] = []
     min_cam_z_m = float("inf")
-    min_col_dist_m = float("inf")
     metrics: dict[str, Any] = {}
     table_z_ref = float(nut_pose.table_z_m)
 
@@ -304,35 +368,18 @@ def run_digital_twin_preflight(
             failures.append(f"digital-twin rollout failed: {exc}")
 
     if not failures:
-        recorded_wps.retreat_waypoints.append(q_start.copy())
+        ret_q = q_start if q_return is None else np.asarray(q_return, dtype=np.float64).reshape(6)
+        recorded_wps.retreat_waypoints.append(ret_q.copy())
 
     shadow_stream = build_shadow_stream(q_start, recorded_wps)
-    max_step_rad = (
-        float(np.max(np.abs(np.diff(shadow_stream, axis=0)))) if len(shadow_stream) > 1 else 0.0
+    min_cam_z_m, min_col_dist_m, max_step_rad, stream_failures = _validate_joint_stream(
+        checker,
+        shadow_stream,
+        x_flange_cam,
+        table_z_m=table_z_ref,
+        initial_min_cam_z_m=min_cam_z_m,
     )
-
-    fk_data = mujoco.MjData(checker.model)
-    for idx, q_sample in enumerate(shadow_stream):
-        if np.any(q_sample < checker.q_lo - 1e-6) or np.any(q_sample > checker.q_hi + 1e-6):
-            failures.append(f"stream sample #{idx} exceeds the joint limits")
-            break
-        dist = float(checker.min_distance(q_sample))
-        min_col_dist_m = min(min_col_dist_m, dist)
-        if checker.in_collision(q_sample):
-            failures.append(f"stream sample #{idx} is in collision (min_dist={dist * 1000:.2f} mm)")
-            break
-        fk_data.qpos[:6] = q_sample
-        mujoco.mj_forward(checker.model, fk_data)
-        t_cam = flange_pose(checker.model, fk_data) @ x_flange_cam
-        min_cam_z_m = min(min_cam_z_m, float(t_cam[2, 3]) - table_z_ref)
-
-    if min_cam_z_m < MIN_CAMERA_TABLE_CLEARANCE_M:
-        failures.append(
-            f"wrist camera {min_cam_z_m * 1000:.1f} mm above the table "
-            f"(< {MIN_CAMERA_TABLE_CLEARANCE_M * 1000:.1f} mm)"
-        )
-    if max_step_rad > MAX_JOINT_STEP_RAD:
-        failures.append(f"joint step {max_step_rad:.4f} rad > {MAX_JOINT_STEP_RAD} rad")
+    failures.extend(stream_failures)
 
     total_wps = (
         len(recorded_wps.approach_waypoints)
@@ -363,6 +410,7 @@ def replan_from_refined(
     *,
     thread_turns: float,
     q_start: np.ndarray,
+    q_return: np.ndarray | None = None,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
 ) -> ScrewNutTwinReport:
@@ -372,6 +420,7 @@ def replan_from_refined(
         refined_screw,
         thread_turns=thread_turns,
         q_init=q_start,
+        q_return=q_return,
         calibration=calibration,
         handeye_yaml=handeye_yaml,
         headless=True,
@@ -436,11 +485,14 @@ def run_sim2real_pipeline(
             flush=True,
         )
         q_obs = robot.get_joint_positions()
+        q_capture = q_obs.copy()
         t_base_flange = flange_pose(robot.model, robot.data)
 
         color_bgr: np.ndarray | None = None
         debug_info: dict[str, Any] = {}
         cam_stream: CameraStream | None = None
+        lifted_to_overview = False
+        handed_off_to_real = False
         try:
             # 1. Perception: manual poses or one overview frame.
             if nut_pose_override is not None and screw_xy_override is not None:
@@ -456,6 +508,69 @@ def run_sim2real_pipeline(
                     flush=True,
                 )
             else:
+                handeye_data = load_handeye_calibration(handeye_path)
+                x_flange_cam = np.asarray(
+                    handeye_data["extrinsics"]["X_flange_cam"], dtype=np.float64
+                )
+                z_cam_now = float((t_base_flange @ x_flange_cam)[2, 3])
+                min_overview_z = (
+                    MIN_OVERVIEW_CAM_Z_REALSENSE_M
+                    if camera_type == "realsense"
+                    else MIN_OVERVIEW_CAM_Z_M
+                )
+                if mode == "real" and z_cam_now < min_overview_z:
+                    overview_z = (
+                        OVERVIEW_CAM_Z_REALSENSE_M
+                        if camera_type == "realsense"
+                        else OVERVIEW_CAM_Z_M
+                    )
+                    q_overview = solve_camera_lookdown_q(
+                        OVERVIEW_TARGET_XY,
+                        z_cam_m=overview_z,
+                        q_seed=q_obs,
+                        calibration=calib,
+                        handeye_yaml=handeye_path,
+                    )
+                    lift_stream = _checked_camera_stream(
+                        q_obs,
+                        q_overview,
+                        calibration=calib,
+                        handeye_path=handeye_path,
+                        table_z_m=0.0,
+                    )
+                    lift_prog_hash = stream_sha256(lift_stream)
+                    lift_cfg_hash = config_sha256(
+                        {
+                            "overview_target_xy": list(OVERVIEW_TARGET_XY),
+                            "overview_z_cam_m": float(overview_z),
+                            "calibration_sha256": calib.sha256,
+                            "tcp_offset_mm_rad": tcp_check["tcp_offset_mm_rad"],
+                            **camera_context,
+                        }
+                    )
+                    approval = authorize_real_motion(
+                        robot._arm,
+                        robot="xarm6",
+                        calibration=calib,
+                        preflight_ok=True,
+                        confirm_real=bool(confirm_real),
+                        cycles=cycles,
+                        config_sha256=lift_cfg_hash,
+                        program_sha256=lift_prog_hash,
+                    )
+                    robot.unlock_motion(approval)
+                    result_payload["overview_lift_sha256"] = lift_prog_hash
+                    print(
+                        f"[perception] camera z={z_cam_now * 1000:.1f} mm < "
+                        f"{min_overview_z * 1000:.0f} mm; lifting to overview "
+                        f"z={overview_z * 1000:.0f} mm ...",
+                        flush=True,
+                    )
+                    stream_waypoints_on_real(robot, [q_overview], soft_landing=True)
+                    lifted_to_overview = True
+                    q_capture = robot.get_joint_positions()
+                    t_base_flange = flange_pose(robot.model, robot.data)
+
                 if mode == "real":
                     cam_stream = create_camera_stream(camera_type, camera_serial)
                     cam_stream.start()
@@ -496,7 +611,8 @@ def run_sim2real_pipeline(
                 nut_est,
                 screw_est,
                 thread_turns=thread_turns,
-                q_init=q_obs,
+                q_init=q_capture,
+                q_return=q_obs,
                 calibration=calib,
                 handeye_yaml=handeye_path,
                 headless=headless,
@@ -582,6 +698,7 @@ def run_sim2real_pipeline(
                 return result_payload
 
             # 4. Real execution with look-down refinement and gripper-gap gates.
+            handed_off_to_real = True
             return _execute_real(
                 robot,
                 calib=calib,
@@ -607,6 +724,20 @@ def run_sim2real_pipeline(
                 save_after_vis_path=save_after_vis_path,
                 report_path=report_path,
             )
+        except Exception:
+            if lifted_to_overview and not handed_off_to_real:
+                try:
+                    _checked_camera_stream(
+                        robot.get_joint_positions(),
+                        q_obs,
+                        calibration=calib,
+                        handeye_path=handeye_path,
+                        table_z_m=0.0,
+                    )
+                    stream_waypoints_on_real(robot, [q_obs], soft_landing=True)
+                except Exception:  # noqa: BLE001 - preserve the primary failure
+                    pass
+            raise
         finally:
             if mode == "real" and report_path:
                 write_json_report(report_path, result_payload)
@@ -694,17 +825,20 @@ def _execute_real(
         save_rgbd_capture(image_path, bgr, depth, frame_meta, t_bf)
         return bgr, depth, t_bf, frame_meta
 
-    approval = authorize_real_motion(
-        robot._arm,
-        robot="xarm6",
-        calibration=calib,
-        preflight_ok=twin_report.ok,
-        confirm_real=bool(confirm_real),
-        cycles=cycles,
-        config_sha256=cfg_hash,
-        program_sha256=prog_hash,
-    )
-    robot.unlock_motion(approval)
+    if not getattr(robot, "motion_unlocked", False):
+        approval = authorize_real_motion(
+            robot._arm,
+            robot="xarm6",
+            calibration=calib,
+            preflight_ok=twin_report.ok,
+            confirm_real=bool(confirm_real),
+            cycles=cycles,
+            config_sha256=cfg_hash,
+            program_sha256=prog_hash,
+        )
+        robot.unlock_motion(approval)
+    elif not (twin_report.ok and confirm_real and cycles == 1):
+        raise SafetyGateError("Real motion safety gate failed")
     result_payload.update(confirm_real=True, completed=False, execution_log=str(exec_log_path))
     log("[real] motion unlocked for one cycle")
 
@@ -718,100 +852,143 @@ def _execute_real(
 
     cam_hover_z_m = CAM_HOVER_Z_REALSENSE_M if camera_type == "realsense" else CAM_HOVER_Z_M
     if use_lookdown:
-        # 1. Re-measure the nut from directly above.
-        q_cam_nut = solve_camera_lookdown_q(
-            nut_est.xy_m,
-            z_cam_m=cam_hover_z_m,
-            q_seed=q_obs,
-            calibration=calib,
-            handeye_yaml=handeye_path,
-        )
-        log(f"  [1/6] look-down measurement of the nut (camera z={cam_hover_z_m * 1000:.0f} mm)")
-        stream_waypoints_on_real(robot, [q_cam_nut], soft_landing=True)
-        nut_bgr, nut_depth, t_bf_nut, nut_meta = capture("near_nut")
-        refined_nut, nut_dbg = detect_nut_near(
-            nut_bgr,
-            nut_depth,
-            t_bf_nut,
-            nut_est.xy_m,
-            search_radius_m=0.080,
-            exclude_xy_m=screw_est.xy_m,
-            camera_metadata=nut_meta,
-            handeye_yaml=handeye_path,
-        )
-        if refined_nut is None:
-            log(f"  [abort] nut not found from above ({nut_dbg.get('reason')}); returning to start")
-            return _abort_to_start(
-                robot,
-                [q_obs],
-                q_obs,
-                result_payload,
-                report_path,
-                aborted_missing_nut=True,
-                abort_reason=str(nut_dbg.get("reason", "missing_nut")),
+        try:
+            # 1. Re-measure the nut from directly above.
+            q_cur = robot.get_joint_positions()
+            q_cam_nut = solve_camera_lookdown_q(
+                nut_est.xy_m,
+                z_cam_m=cam_hover_z_m,
+                q_seed=q_cur,
+                calibration=calib,
+                handeye_yaml=handeye_path,
             )
-
-        # 2. Re-measure the fixed screw from directly above.
-        q_cam_screw = solve_camera_lookdown_q(
-            screw_est.xy_m,
-            z_cam_m=cam_hover_z_m,
-            q_seed=q_cam_nut,
-            calibration=calib,
-            handeye_yaml=handeye_path,
-        )
-        log(f"  [2/6] look-down measurement of the screw (camera z={cam_hover_z_m * 1000:.0f} mm)")
-        stream_waypoints_on_real(robot, [q_cam_screw], soft_landing=True)
-        screw_bgr, screw_depth, t_bf_screw, screw_meta = capture("near_screw")
-        q_hover_screw = robot.get_joint_positions()
-        refined_screw, screw_dbg = detect_screw_near(
-            screw_bgr,
-            screw_depth,
-            t_bf_screw,
-            screw_est.xy_m,
-            search_radius_m=0.080,
-            exclude_xy_m=refined_nut.xy_m,
-            camera_metadata=screw_meta,
-            handeye_yaml=handeye_path,
-        )
-        if refined_screw is None:
+            _checked_camera_stream(
+                q_cur,
+                q_cam_nut,
+                calibration=calib,
+                handeye_path=handeye_path,
+                table_z_m=nut_est.table_z_m,
+            )
             log(
-                f"  [abort] screw not found from above ({screw_dbg.get('reason')}); returning to start"
+                f"  [1/6] look-down measurement of the nut (camera z={cam_hover_z_m * 1000:.0f} mm)"
             )
-            return _abort_to_start(
-                robot,
-                [q_obs],
-                q_obs,
-                result_payload,
-                report_path,
-                aborted_missing_screw=True,
-                abort_reason=str(screw_dbg.get("reason", "missing_screw")),
+            stream_waypoints_on_real(robot, [q_cam_nut], soft_landing=True)
+            nut_bgr, nut_depth, t_bf_nut, nut_meta = capture("near_nut")
+            refined_nut, nut_dbg = detect_nut_near(
+                nut_bgr,
+                nut_depth,
+                t_bf_nut,
+                nut_est.xy_m,
+                search_radius_m=0.080,
+                exclude_xy_m=screw_est.xy_m,
+                camera_metadata=nut_meta,
+                handeye_yaml=handeye_path,
             )
+            if refined_nut is None:
+                log(
+                    f"  [abort] nut not found from above ({nut_dbg.get('reason')}); returning to start"
+                )
+                return _abort_to_start(
+                    robot,
+                    [q_obs],
+                    q_obs,
+                    result_payload,
+                    report_path,
+                    aborted_missing_nut=True,
+                    abort_reason=str(nut_dbg.get("reason", "missing_nut")),
+                )
 
-        nut_dxy_mm = float(np.linalg.norm(np.subtract(refined_nut.xy_m, nut_est.xy_m)) * 1000.0)
-        screw_dxy_mm = float(
-            np.linalg.norm(np.subtract(refined_screw.xy_m, screw_est.xy_m)) * 1000.0
-        )
-        log(
-            f"  [refined] nut=({refined_nut.xy_m[0]:.4f}, {refined_nut.xy_m[1]:.4f}) m "
-            f"(dxy={nut_dxy_mm:.2f} mm, yaw={refined_nut.yaw_deg:.1f} deg), "
-            f"screw=({refined_screw.xy_m[0]:.4f}, {refined_screw.xy_m[1]:.4f}) m "
-            f"(dxy={screw_dxy_mm:.2f} mm, h={refined_screw.height_mm:.1f} mm)"
-        )
-        refined_log = {
-            "nut_delta_xy_mm": round(nut_dxy_mm, 2),
-            "screw_delta_xy_mm": round(screw_dxy_mm, 2),
-            "refined_nut": refined_nut.as_dict(),
-            "refined_screw": refined_screw.as_dict(),
-        }
-        nut_est, screw_est = refined_nut, refined_screw
-        active_wps = replan_from_refined(
-            nut_est,
-            screw_est,
-            thread_turns=thread_turns,
-            q_start=q_hover_screw,
-            calibration=calib,
-            handeye_yaml=handeye_path,
-        ).waypoints
+            # 2. Re-measure the fixed screw from directly above.
+            q_cur = robot.get_joint_positions()
+            q_cam_screw = solve_camera_lookdown_q(
+                screw_est.xy_m,
+                z_cam_m=cam_hover_z_m,
+                q_seed=q_cur,
+                calibration=calib,
+                handeye_yaml=handeye_path,
+            )
+            _checked_camera_stream(
+                q_cur,
+                q_cam_screw,
+                calibration=calib,
+                handeye_path=handeye_path,
+                table_z_m=screw_est.table_z_m,
+            )
+            log(
+                f"  [2/6] look-down measurement of the screw (camera z={cam_hover_z_m * 1000:.0f} mm)"
+            )
+            stream_waypoints_on_real(robot, [q_cam_screw], soft_landing=True)
+            screw_bgr, screw_depth, t_bf_screw, screw_meta = capture("near_screw")
+            q_hover_screw = robot.get_joint_positions()
+            refined_screw, screw_dbg = detect_screw_near(
+                screw_bgr,
+                screw_depth,
+                t_bf_screw,
+                screw_est.xy_m,
+                search_radius_m=0.080,
+                exclude_xy_m=refined_nut.xy_m,
+                camera_metadata=screw_meta,
+                handeye_yaml=handeye_path,
+            )
+            if refined_screw is None:
+                log(
+                    f"  [abort] screw not found from above ({screw_dbg.get('reason')}); returning to start"
+                )
+                return _abort_to_start(
+                    robot,
+                    [q_obs],
+                    q_obs,
+                    result_payload,
+                    report_path,
+                    aborted_missing_screw=True,
+                    abort_reason=str(screw_dbg.get("reason", "missing_screw")),
+                )
+
+            nut_dxy_mm = float(np.linalg.norm(np.subtract(refined_nut.xy_m, nut_est.xy_m)) * 1000.0)
+            screw_dxy_mm = float(
+                np.linalg.norm(np.subtract(refined_screw.xy_m, screw_est.xy_m)) * 1000.0
+            )
+            log(
+                f"  [refined] nut=({refined_nut.xy_m[0]:.4f}, {refined_nut.xy_m[1]:.4f}) m "
+                f"(dxy={nut_dxy_mm:.2f} mm, yaw={refined_nut.yaw_deg:.1f} deg), "
+                f"screw=({refined_screw.xy_m[0]:.4f}, {refined_screw.xy_m[1]:.4f}) m "
+                f"(dxy={screw_dxy_mm:.2f} mm, h={refined_screw.height_mm:.1f} mm)"
+            )
+            refined_log = {
+                "nut_delta_xy_mm": round(nut_dxy_mm, 2),
+                "screw_delta_xy_mm": round(screw_dxy_mm, 2),
+                "refined_nut": refined_nut.as_dict(),
+                "refined_screw": refined_screw.as_dict(),
+            }
+            nut_est, screw_est = refined_nut, refined_screw
+            active_wps = replan_from_refined(
+                nut_est,
+                screw_est,
+                thread_turns=thread_turns,
+                q_start=q_hover_screw,
+                q_return=q_obs,
+                calibration=calib,
+                handeye_yaml=handeye_path,
+            ).waypoints
+        except Exception:
+            try:
+                _checked_camera_stream(
+                    robot.get_joint_positions(),
+                    q_obs,
+                    calibration=calib,
+                    handeye_path=handeye_path,
+                    table_z_m=0.0,
+                )
+                stream_waypoints_on_real(robot, [q_obs], soft_landing=True)
+            except Exception:  # noqa: BLE001 - preserve the primary failure
+                pass
+            raise
+
+    # Release the persistent USB camera stream before multi-turn J6 ratcheting strokes;
+    # post_verify opens a fresh one-shot stream after the arm finishes moving.
+    if cam_stream is not None:
+        cam_stream.close()
+        cam_stream = None
 
     # 3. Grasp the nut.
     log("  [3/6] descend to the nut and close the gripper")
@@ -844,17 +1021,24 @@ def _execute_real(
         )
 
     # 4. Carry the nut and capture the screw tip.
+    table_z_m = float(screw_est.table_z_m)
+    real_pilot_min_tcp_z_m = table_z_m + task.CAPTURE_SCREW_TCP_Z_M + REAL_INITIAL_PILOT_Z_OFFSET_M
+    real_lift_align_wps = shift_waypoints_z(
+        checker,
+        active_wps.lift_align_waypoints,
+        0.0,
+        min_tcp_z_m=real_pilot_min_tcp_z_m,
+    )
     log("  [4/6] lift, align over the screw, and lower the nut onto the screw tip")
-    stream_waypoints_on_real(robot, active_wps.lift_align_waypoints, soft_landing=True)
+    stream_waypoints_on_real(robot, real_lift_align_wps, soft_landing=True)
 
     # 5. Threading strokes with J6 rewinds and tactile Z adaptation.
     stroke_queue = [list(wps) for wps in active_wps.stroke_waypoints]
     rewind_queue = [list(wps) for wps in active_wps.rewind_waypoints]
     nominal_num_strokes = len(stroke_queue)
-    table_z_m = float(screw_est.table_z_m)
     min_tcp_z_m = table_z_m + task.THREAD_END_TCP_Z_M
-    max_tcp_z_m = table_z_m + task.CAPTURE_SCREW_TCP_Z_M + 0.0020
-    z_offset_m = 0.0
+    max_tcp_z_m = real_pilot_min_tcp_z_m + 0.0040
+    z_offset_m = REAL_INITIAL_PILOT_Z_OFFSET_M
     z_adapt_count = 0
     extra_strokes_used = 0
     z_adapt_events: list[dict[str, Any]] = []
@@ -901,10 +1085,10 @@ def _execute_real(
             "z_adapt_offset_mm": round(z_offset_m * 1000.0, 2),
         }
 
-        # If Z backoffs left the nut short of the seat after the last queued stroke, add one.
+        # If Z backoffs or the initial real pilot offset left the nut short of the seat, add one.
         if (
             s_idx == len(stroke_queue) - 1
-            and z_adapt_count > 0
+            and (z_adapt_count > 0 or z_offset_m > 1e-4)
             and z_end_mm > task.THREAD_END_TCP_Z_M * 1000.0 + 1.2
             and extra_strokes_used < MAX_ADAPTIVE_EXTRA_STROKES
             and template_rewind
@@ -1022,48 +1206,6 @@ def _execute_real(
     stream_waypoints_on_real(robot, retreat_chain, soft_landing=False)
     final_err_rad = float(np.max(np.abs(robot.get_joint_positions() - q_obs)))
 
-    post_ok = True
-    if post_verify:
-        q_cam_after = solve_camera_lookdown_q(
-            screw_est.xy_m,
-            z_cam_m=cam_hover_z_m,
-            q_seed=q_obs,
-            calibration=calib,
-            handeye_yaml=handeye_path,
-        )
-        log("[verify] moving the camera above the screw to check the result")
-        stream_waypoints_on_real(robot, [q_cam_after], soft_landing=True)
-        after_bgr, after_depth, t_bf_after, after_meta = capture("post_task")
-        expected_bottom_mm = float(
-            twin_report.metrics.get("expected_nut_z_mm", task.SCREW_HEAD_LEN_M * 1000.0)
-        )
-        post_check, after_dbg = verify_threaded_nut(
-            after_bgr,
-            after_depth,
-            t_bf_after,
-            screw_est.xy_m,
-            initial_nut_xy_m=nut_est.xy_m,
-            expected_nut_bottom_z_mm=expected_bottom_mm,
-            camera_metadata=after_meta,
-            handeye_yaml=handeye_path,
-            table_z_m=screw_est.table_z_m,
-        )
-        if save_after_vis_path is not None:
-            after_file = save_post_thread_overlay(
-                after_bgr, post_check, after_dbg, save_after_vis_path
-            )
-            log(f"[verify] overlay: {after_file}")
-        stream_waypoints_on_real(robot, [q_obs], soft_landing=False)
-        final_err_rad = float(np.max(np.abs(robot.get_joint_positions() - q_obs)))
-        result_payload["post_thread_verification"] = post_check.as_dict()
-        post_ok = bool(post_check.ok)
-        log(
-            f"[verify] {'passed' if post_ok else f'failed ({post_check.reason})'}: "
-            f"XY error={post_check.xy_error_mm:.1f} mm, "
-            f"nut top={post_check.nut_top_height_mm:.1f} mm, ring points={post_check.nut_ring_points}"
-        )
-
-    overall_ok = bool(final_err_rad < 0.08 and post_ok)
     result_payload.update(
         confirm_real=True,
         measured_grasp_gaps_mm=measured_gaps_mm,
@@ -1075,6 +1217,72 @@ def _execute_real(
         z_adapt_events=z_adapt_events,
         refined_poses=refined_log,
         final_joint_error_rad=final_err_rad,
+        manipulation_completed=True,
+    )
+
+    post_ok = True
+    if post_verify:
+        q_cur = robot.get_joint_positions()
+        q_cam_after = solve_camera_lookdown_q(
+            screw_est.xy_m,
+            z_cam_m=cam_hover_z_m,
+            q_seed=q_cur,
+            calibration=calib,
+            handeye_yaml=handeye_path,
+        )
+        _checked_camera_stream(
+            q_cur,
+            q_cam_after,
+            calibration=calib,
+            handeye_path=handeye_path,
+            table_z_m=screw_est.table_z_m,
+        )
+        log("[verify] moving the camera above the screw to check the result")
+        stream_waypoints_on_real(robot, [q_cam_after], soft_landing=True)
+        try:
+            after_bgr, after_depth, t_bf_after, after_meta = capture("post_task")
+            expected_bottom_mm = float(
+                twin_report.metrics.get("expected_nut_z_mm", task.SCREW_HEAD_LEN_M * 1000.0)
+            )
+            post_check, after_dbg = verify_threaded_nut(
+                after_bgr,
+                after_depth,
+                t_bf_after,
+                screw_est.xy_m,
+                initial_nut_xy_m=nut_est.xy_m,
+                expected_nut_bottom_z_mm=expected_bottom_mm,
+                camera_metadata=after_meta,
+                handeye_yaml=handeye_path,
+                table_z_m=screw_est.table_z_m,
+            )
+            if save_after_vis_path is not None:
+                after_file = save_post_thread_overlay(
+                    after_bgr, post_check, after_dbg, save_after_vis_path
+                )
+                log(f"[verify] overlay: {after_file}")
+            result_payload["post_thread_verification"] = post_check.as_dict()
+            post_ok = bool(post_check.ok)
+            log(
+                f"[verify] {'passed' if post_ok else f'failed ({post_check.reason})'}: "
+                f"XY error={post_check.xy_error_mm:.1f} mm, "
+                f"nut top={post_check.nut_top_height_mm:.1f} mm, ring points={post_check.nut_ring_points}"
+            )
+        finally:
+            try:
+                _checked_camera_stream(
+                    robot.get_joint_positions(),
+                    q_obs,
+                    calibration=calib,
+                    handeye_path=handeye_path,
+                    table_z_m=screw_est.table_z_m,
+                )
+                stream_waypoints_on_real(robot, [q_obs], soft_landing=False)
+            finally:
+                final_err_rad = float(np.max(np.abs(robot.get_joint_positions() - q_obs)))
+                result_payload["final_joint_error_rad"] = final_err_rad
+
+    overall_ok = bool(final_err_rad < 0.08 and post_ok)
+    result_payload.update(
         ok=overall_ok,
         success=overall_ok,
         completed=True,

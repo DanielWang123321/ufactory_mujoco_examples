@@ -6,6 +6,7 @@ nut and the fixed screw, and post-threading verification."""
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -370,6 +371,106 @@ def _refine_circular_silhouette_xy(
     return xy_2d, diam_mm
 
 
+def _deproject_foreground_scene(
+    color_bgr: np.ndarray,
+    depth_m: np.ndarray,
+    t_base_flange: np.ndarray,
+    *,
+    handeye_yaml: str | Path,
+    camera_metadata: dict[str, Any] | None,
+    use_fov_mask: bool = True,
+) -> dict[str, Any]:
+    """Load calibration, validate RGB-D frames, and deproject valid pixels to base coordinates."""
+    if color_bgr is None or depth_m is None or color_bgr.shape[:2] != depth_m.shape[:2]:
+        raise PerceptionError("Color and depth images are invalid or differ in size")
+
+    handeye = load_handeye_calibration(handeye_yaml)
+    cam_cfg = resolve_camera_config(handeye, color_bgr, depth_m, camera_metadata)
+    x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
+    t_base_cam = np.asarray(t_base_flange, dtype=np.float64).reshape(4, 4) @ x_flange_cam
+
+    h, w = depth_m.shape
+    ys, xs = np.mgrid[0:h, 0:w]
+    if not use_fov_mask or cam_cfg.get("type") == "realsense":
+        fov_mask = np.ones((h, w), dtype=bool)
+    else:
+        fov_mask = (
+            (ys >= int(0.06 * h))
+            & (ys < int(0.88 * h))
+            & (xs >= int(0.06 * w))
+            & (xs < int(0.94 * w))
+        )
+    valid_d = np.isfinite(depth_m) & (depth_m > 0.07) & (depth_m < 0.78) & fov_mask
+    fg_mask = _foreground_mask_against_green_mat(color_bgr)
+    if int(np.count_nonzero(valid_d)) < 200:
+        return {
+            "t_base_cam": t_base_cam,
+            "camera_cfg": cam_cfg,
+            "fov_mask": fov_mask,
+            "fg_mask": fg_mask,
+            "sufficient_depth": False,
+            "px_all": np.empty((0, 2), dtype=np.int64),
+            "pts_base": np.empty((0, 3), dtype=np.float64),
+            "fg_all": np.empty(0, dtype=bool),
+        }
+
+    px_all = np.column_stack([xs[valid_d], ys[valid_d]])
+    pts_cam = deproject_pixels_to_cam(px_all, depth_m[valid_d], cam_cfg)
+    pts_base = pts_cam @ t_base_cam[:3, :3].T + t_base_cam[:3, 3]
+    return {
+        "t_base_cam": t_base_cam,
+        "camera_cfg": cam_cfg,
+        "fov_mask": fov_mask,
+        "fg_mask": fg_mask,
+        "sufficient_depth": True,
+        "px_all": px_all,
+        "pts_base": pts_base,
+        "fg_all": fg_mask[valid_d],
+    }
+
+
+def _cluster_elevated_xy_candidates(
+    pts_xy: np.ndarray,
+    bounds: dict[str, float],
+    *,
+    min_points: int,
+    cell_m: float = 0.004,
+) -> list[np.ndarray]:
+    """Cluster elevated 2D base points on a dilated occupancy grid, sorted by count descending."""
+    if len(pts_xy) < min_points:
+        return []
+    pad = 0.03
+    x0 = float(bounds["x_min"]) - pad
+    x1 = float(bounds["x_max"]) + pad
+    y0 = float(bounds["y_min"]) - pad
+    y1 = float(bounds["y_max"]) + pad
+    nx = max(1, int(math.ceil((x1 - x0) / cell_m)))
+    ny = max(1, int(math.ceil((y1 - y0) / cell_m)))
+
+    ix = np.floor((pts_xy[:, 0] - x0) / cell_m).astype(np.int32)
+    iy = np.floor((pts_xy[:, 1] - y0) / cell_m).astype(np.int32)
+    inside = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+    if int(np.count_nonzero(inside)) < min_points:
+        return []
+    pts_in = pts_xy[inside]
+    ix, iy = ix[inside], iy[inside]
+
+    grid = np.zeros((ny, nx), dtype=np.uint8)
+    grid[iy, ix] = 1
+    dilated = cv2.dilate(grid, np.ones((5, 5), dtype=np.uint8), iterations=1)
+    num_labels, labels = cv2.connectedComponents(dilated, connectivity=8)
+    pt_labels = labels[iy, ix]
+
+    clusters: list[tuple[int, np.ndarray]] = []
+    for lbl in range(1, num_labels):
+        comp_mask = pt_labels == lbl
+        cnt = int(np.count_nonzero(comp_mask))
+        if cnt >= min_points:
+            clusters.append((cnt, np.median(pts_in[comp_mask], axis=0)))
+    clusters.sort(key=lambda item: item[0], reverse=True)
+    return [xy for _, xy in clusters]
+
+
 def detect_nut_near(
     color_bgr: np.ndarray,
     depth_m: np.ndarray,
@@ -384,43 +485,32 @@ def detect_nut_near(
     workspace_bounds: dict[str, float] = WORKSPACE_BOUNDS_M,
 ) -> tuple[NutPoseEstimate | None, dict[str, Any]]:
     """Detect and refine the hex flange nut pose near expected_xy_m in look-down RGB-D view."""
-    handeye = load_handeye_calibration(handeye_yaml)
-    cam_cfg = resolve_camera_config(handeye, color_bgr, depth_m, camera_metadata)
-    x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    t_base_cam = np.asarray(t_base_flange, dtype=np.float64).reshape(4, 4) @ x_flange_cam
+    scene = _deproject_foreground_scene(
+        color_bgr,
+        depth_m,
+        t_base_flange,
+        handeye_yaml=handeye_yaml,
+        camera_metadata=camera_metadata,
+        use_fov_mask=True,
+    )
+    t_base_cam = scene["t_base_cam"]
+    cam_cfg = scene["camera_cfg"]
     exp_xy = np.asarray(expected_xy_m, dtype=np.float64).reshape(2)
     excl_xy = (
         np.asarray(exclude_xy_m, dtype=np.float64).reshape(2) if exclude_xy_m is not None else None
     )
-
-    if color_bgr is None or depth_m is None or color_bgr.shape[:2] != depth_m.shape[:2]:
-        raise PerceptionError("Color and depth images are invalid or differ in size")
-
-    h, w = depth_m.shape
-    ys, xs = np.mgrid[0:h, 0:w]
-    fov_mask = (
-        np.ones((h, w), dtype=bool)
-        if cam_cfg.get("type") == "realsense"
-        else (
-            (ys >= int(0.06 * h))
-            & (ys < int(0.88 * h))
-            & (xs >= int(0.06 * w))
-            & (xs < int(0.94 * w))
-        )
-    )
-    valid_d = np.isfinite(depth_m) & (depth_m > 0.07) & (depth_m < 0.72) & fov_mask
-    if int(np.count_nonzero(valid_d)) < 200:
+    if not scene["sufficient_depth"]:
         return None, {
             "t_base_cam": t_base_cam,
             "camera_cfg": cam_cfg,
             "reason": "insufficient_valid_depth",
         }
 
-    fg_mask = _foreground_mask_against_green_mat(color_bgr)
-    px_all = np.column_stack([xs[valid_d], ys[valid_d]])
-    pts_cam = deproject_pixels_to_cam(px_all, depth_m[valid_d], cam_cfg)
-    pts_base = pts_cam @ t_base_cam[:3, :3].T + t_base_cam[:3, 3]
-    fg_all = fg_mask[valid_d]
+    fov_mask = scene["fov_mask"]
+    fg_mask = scene["fg_mask"]
+    px_all = scene["px_all"]
+    pts_base = scene["pts_base"]
+    fg_all = scene["fg_all"]
 
     dist_to_exp = np.linalg.norm(pts_base[:, :2] - exp_xy, axis=1)
     bg_ring = (
@@ -550,43 +640,29 @@ def detect_screw_near(
     workspace_bounds: dict[str, float] = WORKSPACE_BOUNDS_M,
 ) -> tuple[ScrewPoseEstimate | None, dict[str, Any]]:
     """Detect and refine the upright tabletop-glued M12 screw near expected_xy_m."""
-    handeye = load_handeye_calibration(handeye_yaml)
-    cam_cfg = resolve_camera_config(handeye, color_bgr, depth_m, camera_metadata)
-    x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    t_base_cam = np.asarray(t_base_flange, dtype=np.float64).reshape(4, 4) @ x_flange_cam
+    scene = _deproject_foreground_scene(
+        color_bgr,
+        depth_m,
+        t_base_flange,
+        handeye_yaml=handeye_yaml,
+        camera_metadata=camera_metadata,
+        use_fov_mask=True,
+    )
+    t_base_cam = scene["t_base_cam"]
+    cam_cfg = scene["camera_cfg"]
     exp_xy = np.asarray(expected_xy_m, dtype=np.float64).reshape(2)
     excl_xy = (
         np.asarray(exclude_xy_m, dtype=np.float64).reshape(2) if exclude_xy_m is not None else None
     )
-
-    if color_bgr is None or depth_m is None or color_bgr.shape[:2] != depth_m.shape[:2]:
-        raise PerceptionError("Color and depth images are invalid or differ in size")
-
-    h, w = depth_m.shape
-    ys, xs = np.mgrid[0:h, 0:w]
-    fov_mask = (
-        np.ones((h, w), dtype=bool)
-        if cam_cfg.get("type") == "realsense"
-        else (
-            (ys >= int(0.06 * h))
-            & (ys < int(0.88 * h))
-            & (xs >= int(0.06 * w))
-            & (xs < int(0.94 * w))
-        )
-    )
-    valid_d = np.isfinite(depth_m) & (depth_m > 0.07) & (depth_m < 0.72) & fov_mask
-    if int(np.count_nonzero(valid_d)) < 200:
+    if not scene["sufficient_depth"]:
         return None, {
             "t_base_cam": t_base_cam,
             "camera_cfg": cam_cfg,
             "reason": "insufficient_valid_depth",
         }
 
-    fg_mask = _foreground_mask_against_green_mat(color_bgr)
-    px_all = np.column_stack([xs[valid_d], ys[valid_d]])
-    pts_cam = deproject_pixels_to_cam(px_all, depth_m[valid_d], cam_cfg)
-    pts_base = pts_cam @ t_base_cam[:3, :3].T + t_base_cam[:3, 3]
-    fg_all = fg_mask[valid_d]
+    pts_base = scene["pts_base"]
+    fg_all = scene["fg_all"]
 
     dist_to_exp = np.linalg.norm(pts_base[:, :2] - exp_xy, axis=1)
     bg_ring = (
@@ -662,6 +738,25 @@ def detect_screw_near(
     }
 
 
+def _select_best_candidate(
+    candidates: list[np.ndarray],
+    detect_fn: Callable[[np.ndarray], tuple[Any, dict[str, Any]]],
+    default_reason: str,
+) -> tuple[Any | None, dict[str, Any], str]:
+    """Evaluate candidate XY seeds and return the valid estimate with the most 3D points."""
+    best_est: Any | None = None
+    best_dbg: dict[str, Any] = {}
+    last_reason = default_reason
+    for cand_xy in candidates:
+        est, dbg = detect_fn(cand_xy)
+        if est is not None:
+            if best_est is None or est.point_count > best_est.point_count:
+                best_est, best_dbg = est, dbg
+        elif dbg.get("reason"):
+            last_reason = str(dbg["reason"])
+    return best_est, best_dbg, last_reason
+
+
 def detect_nut_and_screw_overview(
     color_bgr: np.ndarray,
     depth_m: np.ndarray,
@@ -674,33 +769,100 @@ def detect_nut_and_screw_overview(
     workspace_bounds: dict[str, float] = WORKSPACE_BOUNDS_M,
 ) -> tuple[NutPoseEstimate, ScrewPoseEstimate, dict[str, Any]]:
     """Detect both the tabletop nut and the upright glued screw from an overview RGB-D frame."""
-    screw_est, screw_dbg = detect_screw_near(
+    scene = _deproject_foreground_scene(
         color_bgr,
         depth_m,
         t_base_flange,
-        screw_prior_xy,
-        search_radius_m=0.14,
         handeye_yaml=handeye_yaml,
         camera_metadata=camera_metadata,
-        workspace_bounds=workspace_bounds,
+        use_fov_mask=True,
+    )
+    t_base_cam = scene["t_base_cam"]
+    cam_cfg = scene["camera_cfg"]
+    pts_base = scene["pts_base"]
+    fg_all = scene["fg_all"]
+
+    in_ws_margin = (
+        (pts_base[:, 0] >= workspace_bounds["x_min"] - 0.02)
+        & (pts_base[:, 0] <= workspace_bounds["x_max"] + 0.02)
+        & (pts_base[:, 1] >= workspace_bounds["y_min"] - 0.02)
+        & (pts_base[:, 1] <= workspace_bounds["y_max"] + 0.02)
+    )
+    bg_ws = (~fg_all) & in_ws_margin & (np.abs(pts_base[:, 2]) < 0.035)
+    table_z0 = float(np.median(pts_base[bg_ws, 2])) if int(np.count_nonzero(bg_ws)) >= 60 else 0.0
+
+    # 1. Discover screw candidates across the workspace (elevated 20..56 mm above table).
+    shaft_pts = pts_base[
+        fg_all
+        & in_ws_margin
+        & (pts_base[:, 2] >= table_z0 + 0.020)
+        & (pts_base[:, 2] <= table_z0 + 0.056),
+        :2,
+    ]
+    screw_candidates = _cluster_elevated_xy_candidates(shaft_pts, workspace_bounds, min_points=25)
+    screw_candidates.append(np.asarray(screw_prior_xy, dtype=np.float64))
+    screw_est, screw_dbg, last_screw_reason = _select_best_candidate(
+        screw_candidates,
+        lambda cand_xy: detect_screw_near(
+            color_bgr,
+            depth_m,
+            t_base_flange,
+            cand_xy,
+            search_radius_m=0.075,
+            handeye_yaml=handeye_yaml,
+            camera_metadata=camera_metadata,
+            workspace_bounds=workspace_bounds,
+        ),
+        "screw_not_found_in_search_radius",
     )
     if screw_est is None:
-        raise PerceptionError(f"Screw not found in the overview image ({screw_dbg.get('reason')})")
+        if (
+            cam_cfg.get("type") == "realsense"
+            and float(t_base_cam[2, 3]) - (table_z0 + SCREW_TOTAL_LEN_MM / 1000.0) < 0.285
+        ):
+            last_screw_reason = (
+                f"camera_too_low_for_stereo: z_cam={t_base_cam[2, 3] * 1000:.1f}mm "
+                "leaves 45mm screw in D435 stereo blind zone; "
+                "raise TCP Z >= 300mm or run --mode real --confirm-real"
+            )
+        raise PerceptionError(f"Screw not found in the overview image ({last_screw_reason})")
 
-    nut_est, nut_dbg = detect_nut_near(
-        color_bgr,
-        depth_m,
-        t_base_flange,
-        nut_prior_xy,
-        search_radius_m=0.14,
-        exclude_xy_m=screw_est.xy_m,
-        exclude_radius_m=0.042,
-        handeye_yaml=handeye_yaml,
-        camera_metadata=camera_metadata,
-        workspace_bounds=workspace_bounds,
+    # 2. Discover nut candidates across the workspace (elevated 5..24 mm, clear of the screw).
+    nut_elev_pts = pts_base[
+        fg_all
+        & in_ws_margin
+        & (np.linalg.norm(pts_base[:, :2] - screw_est.xy_m, axis=1) > 0.042)
+        & (pts_base[:, 2] >= table_z0 + 0.0050)
+        & (pts_base[:, 2] <= table_z0 + 0.0240),
+        :2,
+    ]
+    nut_candidates = _cluster_elevated_xy_candidates(nut_elev_pts, workspace_bounds, min_points=20)
+    nut_candidates.append(np.asarray(nut_prior_xy, dtype=np.float64))
+    nut_est, nut_dbg, last_nut_reason = _select_best_candidate(
+        nut_candidates,
+        lambda cand_xy: detect_nut_near(
+            color_bgr,
+            depth_m,
+            t_base_flange,
+            cand_xy,
+            search_radius_m=0.075,
+            exclude_xy_m=screw_est.xy_m,
+            exclude_radius_m=0.042,
+            handeye_yaml=handeye_yaml,
+            camera_metadata=camera_metadata,
+            workspace_bounds=workspace_bounds,
+        ),
+        "nut_not_found_in_search_radius",
     )
     if nut_est is None:
-        raise PerceptionError(f"Nut not found in the overview image ({nut_dbg.get('reason')})")
+        raise PerceptionError(f"Nut not found in the overview image ({last_nut_reason})")
+
+    sep = float(np.linalg.norm(np.subtract(nut_est.xy_m, screw_est.xy_m)))
+    if sep < MIN_NUT_SCREW_SEPARATION_M:
+        raise PerceptionError(
+            f"Nut is too close to the screw ({sep * 1000:.1f} mm < "
+            f"{MIN_NUT_SCREW_SEPARATION_M * 1000:.0f} mm); the gripper may hit the screw"
+        )
 
     debug_info = {
         "t_base_cam": nut_dbg["t_base_cam"],
@@ -732,7 +894,7 @@ def verify_threaded_nut(
 
     h, w = depth_m.shape
     ys, xs = np.mgrid[0:h, 0:w]
-    valid_d = np.isfinite(depth_m) & (depth_m > 0.07) & (depth_m < 0.72)
+    valid_d = np.isfinite(depth_m) & (depth_m > 0.07) & (depth_m < 0.78)
     fg_mask = _foreground_mask_against_green_mat(color_bgr)
 
     px_all = np.column_stack([xs[valid_d], ys[valid_d]])
@@ -770,7 +932,7 @@ def verify_threaded_nut(
     # 2. Inspect assembled screw + nut at screw_xy_m
     assembly_mask = (
         fg_all
-        & (dist_to_screw <= 0.022)
+        & (dist_to_screw <= 0.024)
         & (pts_base[:, 2] >= local_table_z + 0.012)
         & (pts_base[:, 2] <= local_table_z + 0.056)
     )
@@ -778,19 +940,73 @@ def verify_threaded_nut(
     assembly_px = px_all[assembly_mask]
     rel_z = assembly_pts[:, 2] - local_table_z if len(assembly_pts) else np.zeros(0)
 
-    # Points on the nut hex/flange annulus outside stereo block-fattening around the r=6 mm bolt
-    # shaft (r >= 8.0 mm) and strictly above the 14.0 mm bolt head shoulder (z >= 15.5 mm).
-    r_from_screw = (
-        np.linalg.norm(assembly_pts[:, :2] - s_xy, axis=1) if len(assembly_pts) else np.zeros(0)
+    expected_nut_top_mm = float(expected_nut_bottom_z_mm) + NUT_HEIGHT_MM
+    expected_flange_mid_z = local_table_z + max(
+        0.002, (float(expected_nut_bottom_z_mm) + 0.5 * NUT_FLANGE_HEIGHT_MM) / 1000.0
     )
-    nut_ring_mask = (r_from_screw >= 0.0080) & (r_from_screw <= 0.0165) & (rel_z >= 0.0155)
+    hex_z_max = max(0.0410, (expected_nut_top_mm + 9.5) / 1000.0)
+
+    # Locate the coaxial assembly center in the current frame from the 29 mm circular silhouette
+    # so 2-3 mm cross-pose drift in s_xy cannot pull the r=6 mm bolt-tip halo into the nut ring.
+    sil_init = (
+        _refine_circular_silhouette_xy(
+            fg_mask,
+            np.ones((h, w), dtype=bool),
+            assembly_px,
+            plane_z_m=expected_flange_mid_z,
+            t_base_cam=t_base_cam,
+            cam_cfg=cam_cfg,
+            ref_xy_m=s_xy,
+            diam_range_mm=(24.0, 36.5),
+            max_shift_m=0.015,
+        )
+        if len(assembly_px) >= 25
+        else None
+    )
+    ring_center_xy = sil_init[0] if sil_init is not None else s_xy
+
+    # Split the nut ring around ring_center_xy into the upper hex tier (above the 14.0 mm bolt
+    # head shoulder and 17.8 mm flange, below the 45 mm bolt-tip stereo halo) and the outer 29 mm
+    # bottom flange tier (beyond the r=10.0 mm bolt head) for mirror-chrome hex-top IR dropout.
+    r_from_center = (
+        np.linalg.norm(assembly_pts[:, :2] - ring_center_xy, axis=1)
+        if len(assembly_pts)
+        else np.zeros(0)
+    )
+    hex_tier_mask = (
+        (r_from_center >= 0.0082)
+        & (r_from_center <= 0.0165)
+        & (rel_z >= 0.0200)
+        & (rel_z <= hex_z_max)
+    )
+    outer_flange_mask = (
+        (r_from_center >= 0.0108)
+        & (r_from_center <= 0.0165)
+        & (rel_z >= 0.0145)
+        & (rel_z <= 0.0540)
+    )
+    nut_ring_mask = hex_tier_mask | outer_flange_mask
     nut_ring_pts = assembly_pts[nut_ring_mask]
     nut_ring_px = assembly_px[nut_ring_mask]
     nut_ring_count = len(nut_ring_pts)
+    hex_tier_count = int(np.count_nonzero(hex_tier_mask))
 
     if nut_ring_count >= 25:
-        measured_xy = np.median(nut_ring_pts[:, :2], axis=0)
-        nut_top_height_mm = float(np.percentile(nut_ring_pts[:, 2] - local_table_z, 95.0) * 1000.0)
+        measured_xy = (
+            sil_init[0] if sil_init is not None else np.median(nut_ring_pts[:, :2], axis=0)
+        )
+        if hex_tier_count >= 25:
+            nut_top_height_mm = float(
+                np.percentile(assembly_pts[hex_tier_mask, 2] - local_table_z, 90.0) * 1000.0
+            )
+        else:
+            # Upper hex face suffered stereo-IR glare dropout; reconstruct nut top from the
+            # rigid 29 mm bottom flange top surface (+10.7 mm hex-to-flange step).
+            flange_top_mm = float(
+                np.percentile(assembly_pts[outer_flange_mask, 2] - local_table_z, 95.0) * 1000.0
+            )
+            nut_top_height_mm = flange_top_mm + (NUT_HEIGHT_MM - NUT_FLANGE_HEIGHT_MM)
+
         flange_mid_z = local_table_z + max(
             0.002, (nut_top_height_mm - NUT_HEIGHT_MM + 0.5 * NUT_FLANGE_HEIGHT_MM) / 1000.0
         )
@@ -802,9 +1018,15 @@ def verify_threaded_nut(
             t_base_cam=t_base_cam,
             cam_cfg=cam_cfg,
             ref_xy_m=measured_xy,
+            diam_range_mm=(24.0, 36.5),
+            max_shift_m=0.017,
         )
         if sil_refined is not None:
             measured_xy = sil_refined[0]
+        elif hex_tier_count < 25:
+            # Flange-only fallback requires a confirmed ~29 mm nut silhouette so noisy bare-bolt
+            # head/glue points cannot masquerade as a seated flange nut.
+            nut_ring_count = 0
     elif len(assembly_pts) >= 30:
         measured_xy = np.median(assembly_pts[:, :2], axis=0)
         nut_top_height_mm = float(np.percentile(rel_z, 80.0) * 1000.0)
@@ -817,7 +1039,6 @@ def verify_threaded_nut(
     )
     xy_error_mm = float(np.linalg.norm(measured_xy - s_xy) * 1000.0)
 
-    expected_nut_top_mm = float(expected_nut_bottom_z_mm) + NUT_HEIGHT_MM
     reasons: list[str] = []
     if nut_ring_count < 40:
         reasons.append(f"no nut ring found on the screw ({nut_ring_count} < 40 points)")

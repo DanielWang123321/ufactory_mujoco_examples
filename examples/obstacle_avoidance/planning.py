@@ -18,7 +18,6 @@ from ufactory_mujoco.collision import CollisionChecker
 from ufactory_mujoco.ik import solve_ik
 from ufactory_mujoco.path_planning import (
     PlanningError,
-    path_length,
     plan_collision_free,
     shortcut_path,
 )
@@ -306,6 +305,12 @@ def endpoint_candidates(checker: SceneChecker, pose, *, seed: int, name: str) ->
         )
         raise MotionError(f"{name}_ik", f"{name}: {reason}; at most 8 IK attempts")
     return candidates
+
+
+def path_length(waypoints: np.ndarray) -> float:
+    """Sum of Euclidean segment lengths between consecutive waypoints."""
+    w = np.asarray(waypoints, dtype=float)
+    return float(np.linalg.norm(np.diff(w, axis=0), axis=1).sum())
 
 
 def sample_edges(path: np.ndarray, resolution: float):

@@ -15,7 +15,7 @@
 `camera.handeye: null` 时，`realsense` 选择 [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml)，
 `orbbec` 选择 `eye_in_hand.yaml`。显式配置路径或 `--handeye` 优先。
 
-D435 默认外参 [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml) 由 `camera_tool` 对本机 D435i（`109622071268`，`1280×720@30`）执行 20 点 Bundle Adjustment 眼在手上标定导出（桌面基准 `Z = -8 mm`），
+D435 默认外参 [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml) 由 `camera_tool` 对本机 D435i（`109622071268`，`1280×720@30`）执行 15 姿态 Bundle Adjustment 眼在手上标定导出（`reprojection_rms_px = 0.96 px`，桌面高度核验 `<= 5 mm`），
 按 `Rz @ Ry @ Rx` 转换为 `X_flange_cam`，将彩色光学坐标映射至法兰/`link6`；并按 Gripper G2 的 `tcp_offset = [0, 0, 172, 0, 0, 0]`（`mm, rad`）同步 `X_tcp_cam`。
 硬件管线启动时会通过 SDK 读取控制器 `tcp_offset` 与正运动学，校验其与 G2 偏移及标定后 MuJoCo `link6` 位姿一致。
 其他安装关系可参照 [`eye_in_hand.d435.example.yaml`](eye_in_hand.d435.example.yaml) 的格式重新标定。

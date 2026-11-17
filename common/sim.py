@@ -10,6 +10,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration, apply_calibration_to_model
+from ufactory_mujoco.grippers import gripper_object_contact_forces_n
 from ufactory_mujoco.ik import solve_ik_trajectory
 from ufactory_mujoco.sim_robot import SimRobot
 
@@ -133,6 +134,30 @@ class TaskSimRobot(SimRobot):
     def check_viewer(self) -> None:
         if self._viewer is not None and not self._viewer.is_running():
             raise TaskError("Viewer window was closed")
+
+    def set_gripper_command(
+        self,
+        position_mm: float,
+        *,
+        speed_percent: float = 50.0,
+        force_percent: float = 50.0,
+    ) -> None:
+        """Command Gripper G2 target opening in mm with speed (%) and force (%)."""
+        self.set_gripper_gap(
+            float(position_mm) / 1000.0,
+            speed_percent=speed_percent,
+            force_percent=force_percent,
+        )
+
+    def get_measured_gripper_gap(self) -> float:
+        """Measured physical finger gap in meters."""
+        return self.get_gripper_gap(measured=True)
+
+    def get_gripper_contact_forces(self, object_body: str) -> tuple[float, float]:
+        """Return net contact force magnitudes (N) on (left_finger, right_finger) for ``object_body``."""
+        return gripper_object_contact_forces_n(
+            self.model, self.data, self._require_jaw(), object_body
+        )
 
     def _update_force_feedback(self) -> None:
         g = self.force_gains

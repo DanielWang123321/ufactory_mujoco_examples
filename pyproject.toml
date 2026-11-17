@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uf_mujoco_examples"
-version = "0.0.4"
+version = "0.0.5"
 description = "MuJoCo manipulation and Sim-to-Real examples for xArm 6 + Gripper G2 + RealSense D435 / Gemini 305"
 readme = "README.md"
 license = "BSD-3-Clause"

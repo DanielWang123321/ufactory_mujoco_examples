@@ -396,3 +396,120 @@ def test_d435_chrome_nut_one_sided_depth_dropout_recovers_center_and_hex_yaw(tmp
         scene.color, scene.depth, scene.flange, bolt_xy, initial_nut_xy_m=nut_xy, **scene.kwargs
     )
     assert not bare_ver.ok and bare_ver.nut_ring_points == 0
+
+
+def test_d435_overview_detects_parts_across_workspace_outside_priors(tmp_path):
+    """Overview detection must find nut and screw anywhere in the workspace, not only near sim priors."""
+    scene = Scene(tmp_path, z=0.50)
+    scene.xy = (0.38, -0.02)
+    x_fc = np.asarray(
+        yaml.safe_load(DEFAULT_HANDEYE_YAML.read_text())["extrinsics"]["X_flange_cam"]
+    )
+    t_bc = np.diag([1.0, -1.0, -1.0, 1.0])
+    t_bc[:3, 3] = [*scene.xy, scene.z]
+    scene.flange = t_bc @ np.linalg.inv(x_fc)
+
+    # Both targets lie ~180-200 mm away from the old simulation priors (beyond search_radius=140 mm).
+    nut_xy = (0.50, 0.09)
+    screw_xy = (0.26, 0.07)
+    scene.disk(nut_xy, 0.0038, 0.0145, 0.006, color=(175, 180, 185))
+    scene.disk(nut_xy, 0.0145, 0.0100, 0.006, color=(225, 230, 235))
+    scene.disk(screw_xy, 0.0140, 0.0100, color=(180, 185, 190))
+    scene.disk(screw_xy, 0.0450, 0.0060, color=(200, 205, 210))
+
+    nut, bolt, _ = screw.detect_nut_and_screw_overview(
+        scene.color, scene.depth, scene.flange, **scene.kwargs
+    )
+    assert np.allclose(nut.xy_m, nut_xy, atol=0.003)
+    assert np.allclose(bolt.xy_m, screw_xy, atol=0.003)
+    assert nut.height_mm == pytest.approx(14.5, abs=1.5)
+    assert bolt.height_mm == pytest.approx(45.0, abs=1.5)
+
+
+def test_d435_low_camera_stereo_blind_zone_reports_actionable_error(tmp_path):
+    """At low z_cam (~297 mm), a 45 mm screw dropped out by D435 MinZ must explain the stereo blind zone."""
+    scene = Scene(tmp_path, z=0.297)
+    scene.xy = (0.365, -0.031)
+    x_fc = np.asarray(
+        yaml.safe_load(DEFAULT_HANDEYE_YAML.read_text())["extrinsics"]["X_flange_cam"]
+    )
+    t_bc = np.diag([1.0, -1.0, -1.0, 1.0])
+    t_bc[:3, 3] = [*scene.xy, scene.z]
+    scene.flange = t_bc @ np.linalg.inv(x_fc)
+
+    screw_xy = (0.365, -0.014)
+    scene.disk(screw_xy, 0.0140, 0.0100, color=(180, 185, 190))
+    scene.disk(screw_xy, 0.0450, 0.0060, color=(210, 215, 220))
+    # Simulate 1280x720 D435 MinZ stereo dropout on the elevated screw shaft (depth < 0.285 m).
+    scene.depth[scene.depth < 0.285] = 0.0
+
+    with pytest.raises(PerceptionError, match="camera_too_low_for_stereo"):
+        screw.detect_nut_and_screw_overview(scene.color, scene.depth, scene.flange, **scene.kwargs)
+
+
+def test_d435_post_thread_hex_glare_dropout_recovers_from_bottom_flange(tmp_path):
+    """Full upper-hex IR dropout + one-sided outer-flange crescent must still verify seated nut."""
+    scene = Scene(tmp_path, z=0.33)
+    bolt_xy = (0.357, -0.013)
+    scene.xy = bolt_xy
+    x_fc = np.asarray(
+        yaml.safe_load(DEFAULT_HANDEYE_YAML.read_text())["extrinsics"]["X_flange_cam"]
+    )
+    t_bc = np.diag([1.0, -1.0, -1.0, 1.0])
+    t_bc[:3, 3] = [*bolt_xy, scene.z]
+    scene.flange = t_bc @ np.linalg.inv(x_fc)
+
+    # Seated nut: 29 mm bottom flange at z=17.8 mm, 20 mm upper hex at z=28.5 mm, bolt shaft at z=45 mm.
+    bx_tf, by_tf = scene.plane_xy(0.0178)
+    r_tf = np.hypot(bx_tf - bolt_xy[0], by_tf - bolt_xy[1])
+    flange_mask = (r_tf >= 0.0060) & (r_tf <= 0.0145)
+    scene.color[flange_mask] = (195, 200, 206)
+    scene.depth[flange_mask] = scene.z - 0.0178
+
+    bx_th, by_th = scene.plane_xy(0.0285)
+    r_th = np.hypot(bx_th - bolt_xy[0], by_th - bolt_xy[1])
+    hex_mask = (r_th >= 0.0060) & (r_th <= 0.0105)
+    scene.color[hex_mask] = (225, 230, 236)
+    scene.depth[hex_mask] = scene.z - 0.0285
+
+    scene.disk(bolt_xy, 0.045, 0.0078, color=(190, 195, 200))
+
+    # Drop out ALL valid depth across the upper hex face (r <= 10.6 mm on nut) and keep only a
+    # one-sided outer-flange crescent whose raw 3D median is shifted > 12.1 mm from bolt_xy.
+    scene.depth[hex_mask | (flange_mask & (r_tf <= 0.0106))] = 0.0
+    one_sided_drop = flange_mask & (
+        ((bx_tf - bolt_xy[0]) > -0.006) | ((by_tf - bolt_xy[1]) < 0.006)
+    )
+    scene.depth[one_sided_drop] = 0.0
+
+    ver, _ = screw.verify_threaded_nut(
+        scene.color, scene.depth, scene.flange, bolt_xy, **scene.kwargs
+    )
+    assert ver.ok, ver.reason
+    assert ver.xy_error_mm <= 1.5
+    assert ver.nut_top_height_mm == pytest.approx(28.5, abs=1.5)
+
+    # Shifted-prior case (~3.1 mm cross-pose offset): with intact upper hex depth and r <= 7.8 mm
+    # stereo-fattened bolt shaft at z=45 mm, centering the ring on the 29 mm silhouette keeps
+    # bolt-tip halo pixels out of hex_tier_mask so nut_top_height_mm stays at ~28.5 mm.
+    scene.depth[flange_mask] = scene.z - 0.0178
+    scene.depth[hex_mask] = scene.z - 0.0285
+    scene.disk(bolt_xy, 0.045, 0.0078, color=(190, 195, 200))
+    screw_xy_prior = (bolt_xy[0] + 0.0025, bolt_xy[1] - 0.0018)
+    ver_shifted, _ = screw.verify_threaded_nut(
+        scene.color, scene.depth, scene.flange, screw_xy_prior, **scene.kwargs
+    )
+    assert ver_shifted.ok, ver_shifted.reason
+    assert ver_shifted.xy_error_mm <= 4.0
+    assert ver_shifted.nut_top_height_mm == pytest.approx(28.5, abs=1.5)
+
+    # Negative case: bare bolt with stereo-noisy head (r <= 10.2 mm, z=16.8 mm) and no 29 mm flange.
+    scene.color[:] = [120, 140, 40]
+    scene.depth[:] = scene.z
+    scene.disk(bolt_xy, 0.0168, 0.0102, color=(180, 185, 190))
+    scene.disk(bolt_xy, 0.0450, 0.0078, color=(190, 195, 200))
+    bare_ver, _ = screw.verify_threaded_nut(
+        scene.color, scene.depth, scene.flange, bolt_xy, **scene.kwargs
+    )
+    assert not bare_ver.ok
+    assert bare_ver.nut_ring_points < 40

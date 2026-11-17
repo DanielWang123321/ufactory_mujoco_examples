@@ -18,7 +18,7 @@ the connected robot.
 With `camera.handeye: null`, `realsense` selects [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml),
 and `orbbec` selects `eye_in_hand.yaml`. An explicit config path or `--handeye` overrides this.
 
-The default D435 file [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml) is calibrated on the local D435i (`109622071268`, `1280×720@30`) via 20-pose Bundle Adjustment in `camera_tool` (table plane `Z = -8 mm`).
+The default D435 file [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml) is calibrated on the local D435i (`109622071268`, `1280×720@30`) via 15-pose Bundle Adjustment in `camera_tool` (`reprojection_rms_px = 0.96 px`, tabletop plane check `<= 5 mm`).
 `X_flange_cam` uses `Rz @ Ry @ Rx` and maps the color optical frame into flange/`link6`, while `X_tcp_cam` reflects Gripper G2's `tcp_offset = [0, 0, 172, 0, 0, 0]` (`mm, rad`).
 At startup, the hardware pipelines query SDK `tcp_offset` and forward kinematics to verify Gripper G2 TCP settings against calibrated MuJoCo `link6`.
 [`eye_in_hand.d435.example.yaml`](eye_in_hand.d435.example.yaml) retains a reference example format for another mounting.

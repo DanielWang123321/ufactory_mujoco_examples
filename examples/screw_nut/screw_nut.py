@@ -336,11 +336,14 @@ class ScrewNutRobot(TaskSimRobot):
         duration: float,
         steps: int = 60,
         soft_landing: bool = True,
-    ) -> dict[str, float]:
+        stop_nut_z_m: float | None = None,
+    ) -> dict[str, Any]:
         """Descend along a vertical line while rotating joint6 coaxially by +2*pi*turns.
 
         ``smooth_step_durations`` ramps translation and rotation up smoothly and decelerates to a
-        soft landing while keeping the spatial waypoints uniform.
+        soft landing while keeping the spatial waypoints uniform. When ``stop_nut_z_m`` is set,
+        rotation stops as soon as the nut reaches the screw head shoulder so over-torque cannot
+        wedge thread capsules or trigger spurious force-feedback release.
         """
         self.check_viewer()
         pos0, _ = self.get_tcp_pose()
@@ -376,10 +379,18 @@ class ScrewNutRobot(TaskSimRobot):
             soft_landing=soft_landing,
             min_dt=4 * self.model.opt.timestep,
         )
+        seated_on_shoulder = False
         for idx, (q, seg) in enumerate(zip(q_traj, dts, strict=True)):
             q_arm = q[: self.n_arm].copy()
             q_arm[5] = j6_start + total_delta_rad * float(s[idx])
             self.move_joints(q_arm, float(seg), wait=False)
+            if stop_nut_z_m is not None and idx >= 1:
+                nut_pos, _ = self.body_pose_axis(NUT_BODY)
+                if float(nut_pos[2]) <= float(stop_nut_z_m):
+                    seated_on_shoulder = True
+                    self.force_feedback = False
+                    self.grasp_monitor = None
+                    break
         self.settle(0.35)
         self.check_viewer()
         j6_end = float(self.data.qpos[5])
@@ -390,6 +401,7 @@ class ScrewNutRobot(TaskSimRobot):
             "j6_max_cw_available_deg": float(np.degrees(max_cw_rad)),
             "j6_upper_margin_deg": float(np.degrees(j6_hi - j6_end)),
             "j6_lower_margin_deg": float(np.degrees(j6_start - j6_lo)),
+            "seated_on_shoulder": seated_on_shoulder,
         }
 
     def move_vertical_hold_wrist(
@@ -831,6 +843,11 @@ def run_screw_nut(
         stroke_dur = max(0.8, 0.75 * st_turns)
         stroke_steps = max(20, round(20 * st_turns))
         eff_turns = st_turns * max(0.1, 1.0 - float(simulated_slip_ratio))
+        stop_nut_z_m = (
+            (table_z + SCREW_HEAD_LEN_M + 0.00012)
+            if current_tcp_z <= table_z + THREAD_END_TCP_Z_M + 0.0005
+            else None
+        )
         helical_info = robot.move_helical_down(
             stroke_target_pos,
             grasp_quat,
@@ -838,11 +855,13 @@ def run_screw_nut(
             duration=stroke_dur,
             steps=stroke_steps,
             soft_landing=True,
+            stop_nut_z_m=stop_nut_z_m,
         )
         robot.active_waypoint_sink = None
         active_wps.thread_waypoints.extend(stroke_sink)
         active_wps.stroke_waypoints.append(stroke_sink)
-        _require_bilateral(robot)
+        if not helical_info.get("seated_on_shoulder", False):
+            _require_bilateral(robot)
 
         nut_after, _ = _nut_pose(robot)
         total_rotated_deg += helical_info["rotated_deg"]
@@ -981,8 +1000,8 @@ def run_screw_nut(
     robot.grasp_monitor = None
 
     print("Release the nut and retreat vertically", flush=True)
-    robot.set_gripper_command(PRE_GRASP_GAP_MM, speed_percent=30, force_percent=20)
-    robot.settle(0.6)
+    robot.set_gripper_command(PRE_GRASP_GAP_MM, speed_percent=60, force_percent=50)
+    robot.settle(0.65)
     robot.check_viewer()
 
     robot.active_waypoint_sink = active_wps.retreat_waypoints
