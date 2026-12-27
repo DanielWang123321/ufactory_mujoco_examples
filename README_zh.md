@@ -115,7 +115,7 @@ ufactory_mujoco_examples/
 │   ├── sim2real.py         # 数字孪生预演、sdk-sim、真机执行
 │   ├── scene.xml, config.yaml, assets/（软链接）
 │   └── test_<task>.py
-├── assets/                 # 网格与生成脚本（纸杯、螺丝螺母、相机支架与相机原子软链接）
+├── assets/                 # 任务道具网格与生成脚本（纸杯、螺丝螺母）
 ├── calibration/            # 默认/示例手眼标定与本机机器人标定
 └── tests/                  # 跨示例相机、感知与数字孪生回归测试
 ```

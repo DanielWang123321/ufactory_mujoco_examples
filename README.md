@@ -115,7 +115,7 @@ ufactory_mujoco_examples/
 │   ├── sim2real.py         # digital-twin preflight, sdk-sim, real execution
 │   ├── scene.xml, config.yaml, assets/ (symlinks)
 │   └── test_<task>.py
-├── assets/                 # meshes and generators (paper cup, screw/nut, camera bracket/camera symlinks)
+├── assets/                 # task-object meshes and generators (paper cup, screw/nut)
 ├── calibration/            # hand-eye defaults/examples and local robot calibration
 └── tests/                  # cross-task camera, perception, and digital-twin tests
 ```

@@ -64,16 +64,9 @@ def _reset_initial_pose(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     mujoco.mj_forward(model, data)
 
 
-def test_upstream_camera_assets_are_symlinked_without_binary_copies():
-    top_dir = REPO_ROOT / "assets" / "cameras"
-    assert top_dir.is_dir()
-
+def test_upstream_camera_assets_are_composed_without_local_copies():
     for entry in UPSTREAM_PARTS:
-        link = top_dir / entry
-        assert link.is_symlink(), f"Expected relative symlink at {link}"
-        assert not Path(os.readlink(link)).is_absolute()
-        resolved = link.resolve()
-        assert resolved == model_dir(entry).resolve()
+        resolved = model_dir(entry).resolve()
         assert (resolved / f"{entry}.xml").is_file()
         scene_xml = resolved / "scene.xml"
         assert scene_xml.is_file()
@@ -84,12 +77,7 @@ def test_upstream_camera_assets_are_symlinked_without_binary_copies():
         composed = load_model(f"camera_stand_with_{cam}")
         assert composed.ngeom > 0
 
-    for root, _, files in os.walk(top_dir, followlinks=False):
-        for fname in files:
-            assert not fname.lower().endswith((".stl", ".obj", ".msh")), (
-                f"Binary mesh should not be copied into {root}: {fname}"
-            )
-
+    assert not (REPO_ROOT / "assets" / "cameras").exists()
     assert not (REPO_ROOT / "assets" / "gripper_g2").exists()
     for task in TASKS:
         assets_dir = REPO_ROOT / "examples" / task / "assets"
