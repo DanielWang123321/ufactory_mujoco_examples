@@ -3,7 +3,7 @@ requires = ["setuptools>=70"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "uf_mujoco_examples"
+name = "ufactory_mujoco_examples"
 version = "0.0.5"
 description = "MuJoCo manipulation and Sim-to-Real examples for xArm 6 + Gripper G2 + RealSense D435 / Gemini 305"
 readme = "README.md"
@@ -42,7 +42,7 @@ dev = [
 
 [project.urls]
 # Repository locations (update here when the repositories move).
-Homepage = "https://github.com/DanielWang123321/uf_mujoco_examples"
+Homepage = "https://github.com/DanielWang123321/ufactory_mujoco_examples"
 Dependencies = "https://github.com/DanielWang123321/ufactory_mujoco"
 
 [tool.setuptools.packages.find]

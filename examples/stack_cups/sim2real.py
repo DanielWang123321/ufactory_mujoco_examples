@@ -17,7 +17,7 @@ from typing import Any
 import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_calibration
-from ufactory_mujoco.collision import CollisionChecker
+from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import (
     SafetyGateError,
     authorize_real_motion,
@@ -25,11 +25,11 @@ from ufactory_mujoco.safety import (
     run_sdk_simulation,
     stream_sha256,
 )
-from ufactory_mujoco.task_geometry import GRIP_DOWN_QUAT
 from ufactory_mujoco.xarm_robot import XArmRobot
 
 from common.camera import CameraStream, create_camera_stream
-from common.geometry import yaw_rotate_quat
+from common.camera_models import apply_handeye_mount_to_model, resolve_task_scene
+from common.geometry import GRIP_DOWN_QUAT, yaw_rotate_quat
 from common.motion import (
     interpolate_waypoint_chain,
     read_real_gripper_gap_mm,
@@ -125,9 +125,13 @@ class MultiCupTwinReport:
 def make_stack_collision_checker(
     scene_path: str | Path,
     calibration: KinematicsCalibration | None = None,
+    *,
+    handeye: dict[str, Any] | None = None,
 ) -> CollisionChecker:
     """Arm self-collision and arm/gripper-vs-table checker (all cups are ignored)."""
-    return make_collision_checker(scene_path, calibration, ignore_bodies=task.ALL_CUP_BODIES)
+    return make_collision_checker(
+        scene_path, calibration, ignore_bodies=task.ALL_CUP_BODIES, handeye=handeye
+    )
 
 
 def _min_distance_to_cups(
@@ -259,12 +263,14 @@ def run_digital_twin_preflight(
     q_init: np.ndarray,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
     headless: bool = False,
 ) -> MultiCupTwinReport:
     """Execute the full multi-cup pick, flip, and coaxial stack in the calibrated MuJoCo twin."""
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     handeye = load_handeye_calibration(handeye_yaml)
     x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    checker = make_stack_collision_checker(task.SCENE, calibration=calibration)
+    checker = make_stack_collision_checker(active_scene, calibration=calibration, handeye=handeye)
 
     q_start = np.asarray(q_init, dtype=np.float64).reshape(6).copy()
     cycles: list[task.CupCycleWaypoints] = []
@@ -283,7 +289,12 @@ def run_digital_twin_preflight(
         for c in cup_poses
     ]
 
-    with task.StackCupRobot(viewer=not headless, calibration=calibration) as sim_robot:
+    with task.StackCupRobot(
+        viewer=not headless, calibration=calibration, scene=active_scene
+    ) as sim_robot:
+        apply_handeye_mount_to_model(
+            sim_robot.model, sim_robot.data, handeye, extra_data=sim_robot.eval_data
+        )
 
         def update_camera_clearance() -> None:
             nonlocal min_cam_z_m
@@ -372,13 +383,15 @@ def solve_camera_lookdown_q(
     q_seed: np.ndarray,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
 ) -> np.ndarray:
     """Solve collision-free joint angles that place the Eye-in-Hand camera directly over cup_center_xy_m."""
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     return _solve_camera_lookdown_q(
         cup_center_xy_m,
         z_cam_m=z_cam_m,
         q_seed=q_seed,
-        scene_path=task.SCENE,
+        scene_path=active_scene,
         calibration=calibration,
         handeye_yaml=handeye_yaml,
         ignore_bodies=task.ALL_CUP_BODIES,
@@ -393,11 +406,13 @@ def replan_single_cup_cycle(
     q_start: np.ndarray,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
 ) -> task.CupCycleWaypoints:
     """Recompute and collision-verify a single cup's pick & lift waypoints from refined_pose."""
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     handeye = load_handeye_calibration(handeye_yaml)
     x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    checker = make_stack_collision_checker(task.SCENE, calibration=calibration)
+    checker = make_stack_collision_checker(active_scene, calibration=calibration, handeye=handeye)
     tgt_xy = np.asarray(target_xy_m, dtype=np.float64).reshape(2)
 
     yaw_rad = float(np.deg2rad(refined_pose.yaw_deg))
@@ -409,7 +424,10 @@ def replan_single_cup_cycle(
     approach = np.array([grasp_center[0], grasp_center[1], table_z + 0.16])
     grasp_quat = yaw_rotate_quat(yaw_rad + cup_grasp_yaw_offset(handeye), GRIP_DOWN_QUAT)
 
-    with task.StackCupRobot(viewer=False, calibration=calibration) as sim_robot:
+    with task.StackCupRobot(viewer=False, calibration=calibration, scene=active_scene) as sim_robot:
+        apply_handeye_mount_to_model(
+            sim_robot.model, sim_robot.data, handeye, extra_data=sim_robot.eval_data
+        )
         q_full = sim_robot.data.qpos.copy()
         q_full[:6] = np.asarray(q_start, dtype=np.float64).reshape(6)
         q_app, ok = sim_robot.solve_tcp(approach, grasp_quat, q_init=q_full)
@@ -468,6 +486,7 @@ def run_sim2real_pipeline(
     calibration_path: str | Path = DEFAULT_CALIBRATION_YAML,
     handeye_path: str | Path | None = None,
     camera_type: str = "realsense",
+    camera_model: str = "auto",
     camera_serial: str = "",
     cup_poses_override: list[float] | tuple[float, ...] | None = None,
     target_xy_override: tuple[float, float] | None = None,
@@ -484,7 +503,14 @@ def run_sim2real_pipeline(
         raise ValueError(f"Unsupported hardware mode: {mode!r}")
     enforce_single_cycle(cycles, mode)
 
-    handeye_path, camera_context = camera_run_context(camera_type, handeye_path)
+    active_scene = resolve_task_scene(
+        task.SCENE, camera_type=camera_type, camera_model=camera_model
+    )
+    handeye_path, camera_context = camera_run_context(
+        camera_type, handeye_path, camera_model=camera_model
+    )
+    camera_context["camera"]["scene_xml"] = str(active_scene)
+    handeye_data = load_handeye_calibration(handeye_path)
     result_payload: dict[str, Any] = {
         "mode": mode,
         "ok": False,
@@ -499,7 +525,7 @@ def run_sim2real_pipeline(
             ip,
             robot="xarm6",
             gripper="gripper_g2",
-            model_path=task.SCENE,
+            model_path=active_scene,
             calibration=calib,
             read_only=True,
         ) as robot,
@@ -583,6 +609,7 @@ def run_sim2real_pipeline(
                 q_init=q_obs,
                 calibration=calib,
                 handeye_yaml=handeye_path,
+                scene_path=active_scene,
                 headless=headless,
             )
             result_payload["digital_twin"] = twin_report.as_dict()
@@ -639,7 +666,9 @@ def run_sim2real_pipeline(
                 write_json_report(report_path, result_payload)
                 return result_payload
 
-            checker = make_stack_collision_checker(task.SCENE, calibration=calib)
+            checker = make_stack_collision_checker(
+                active_scene, calibration=calib, handeye=handeye_data
+            )
             if mode == "sdk-sim":
                 print(
                     "[SDK-Sim] Replaying in the controller simulation (arm stays still) ...",
@@ -711,6 +740,7 @@ def run_sim2real_pipeline(
                         q_seed=q_obs,
                         calibration=calib,
                         handeye_yaml=handeye_path,
+                        scene_path=active_scene,
                     )
                     print(
                         f"  [Cup 1/{num_cups} - 1/5] Open the gripper and move the camera above cup #1 "
@@ -831,6 +861,7 @@ def run_sim2real_pipeline(
                         q_start=q_hover_now,
                         calibration=calib,
                         handeye_yaml=handeye_path,
+                        scene_path=active_scene,
                     )
                     print(
                         f"  [Cup {idx}/{num_cups} - 3/5] Replanned trajectory passed; "
@@ -929,6 +960,7 @@ def run_sim2real_pipeline(
                             q_seed=q_obs,
                             calibration=calib,
                             handeye_yaml=handeye_path,
+                            scene_path=active_scene,
                         )
                         merged_retreat_hover = list(cycle.retreat_waypoints) + [
                             q_obs,
@@ -996,6 +1028,7 @@ def run_sim2real_pipeline(
                         q_seed=q_obs,
                         calibration=calib,
                         handeye_yaml=handeye_path,
+                        scene_path=active_scene,
                     )
                     print(
                         f"[Verify] Moving the camera {POST_VERIFY_CAM_Z_M * 1000:.0f} mm above the cup stack ...",

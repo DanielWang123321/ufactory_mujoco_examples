@@ -22,9 +22,9 @@ python -m examples.screw_nut --mode real --confirm-real       # hardware
 | `--screw-xy X Y` | Screw position (m). Sim default `task.screw_xy`. In hardware modes, giving both `--nut-pose` and `--screw-xy` replaces camera detection. |
 | `--thread-turns N` | Clockwise turns after the nut is on the screw tip, `0 < N ≤ 12` (default 10). |
 
-Shared options (`--mode`, `--headless`, `--ip`, `--calibration`, `--handeye`, `--camera-type`, `--camera-serial`, `--post-verify`, `--save-vis`, `--save-after-vis`, `--report`) and their defaults are in [`config.yaml`](config.yaml).
+Shared options (`--mode`, `--headless`, `--ip`, `--calibration`, `--handeye`, `--camera-type`, `--camera-model`, `--camera-serial`, `--post-verify`, `--save-vis`, `--save-after-vis`, `--report`) and their defaults are in [`config.yaml`](config.yaml).
 
-Default camera: D435/D435i, 1280×720@30. For Gemini 305 use `--camera-type orbbec` (1280×800@30). Empty `camera.handeye` selects the backend default; `--handeye` overrides it. Live captures supply color intrinsics to all detection and verification steps. See [camera setup](../../README.md#hardware-setup).
+Default camera: D435/D435i, 1280×720@30. For Gemini 305 use `--camera-type orbbec` (1280×800@30). The MuJoCo viewer renders the configured wrist camera and 3 mm UFACTORY camera stand from `ufactory_mujoco` (`camera.model: auto` follows `camera.type`, or set `d435`, `gemini_305`, `d405`, `zed_x_nano`, `camera_stand`, `none`). Empty `camera.handeye` selects the backend default; `--handeye` overrides it. Live captures supply color intrinsics to all detection and verification steps. See [camera setup](../../README.md#hardware-setup).
 
 ## How it works
 

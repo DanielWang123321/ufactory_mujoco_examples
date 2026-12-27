@@ -21,9 +21,9 @@ python -m examples.pick_cup --mode real --confirm-real        # 真机
 | `--cup-pose X Y YAW_DEG` | 杯底位置（m）与杯底→杯口偏航角。硬件模式下替代相机检测。 |
 | `--target-xy X Y` | 竖放目标点（m）。仿真默认 `(0.30, 0.15)`；硬件默认 `(0.38, -0.18)`，与纸杯距离小于 110 mm 时改用 `(0.38, 0.04)`。 |
 
-公共参数（`--mode`、`--headless`、`--ip`、`--calibration`、`--handeye`、`--camera-type`、`--camera-serial`、`--post-verify`、`--save-vis`、`--save-after-vis`、`--report`）及默认值见 [`config.yaml`](config.yaml)。
+公共参数（`--mode`、`--headless`、`--ip`、`--calibration`、`--handeye`、`--camera-type`、`--camera-model`、`--camera-serial`、`--post-verify`、`--save-vis`、`--save-after-vis`、`--report`）及默认值见 [`config.yaml`](config.yaml)。
 
-默认相机为 D435/D435i，1280×720@30。Gemini 305 使用 `--camera-type orbbec`（1280×800@30）。`camera.handeye` 留空时按相机类型选择；`--handeye` 可覆盖。实时采集为检测、复测和验证传递彩色内参，详见[相机配置](../../README_zh.md#硬件配置)。
+默认相机为 D435/D435i，1280×720@30；Gemini 305 使用 `--camera-type orbbec`（1280×800@30）。仿真窗口会显示配置的 3 mm 相机支架与相机模型（`camera.model: auto` 随 `camera.type` 自动匹配，也可指定 `d435`、`gemini_305`、`d405`、`zed_x_nano`、`camera_stand`、`none`）。`camera.handeye` 留空时按相机类型选择；`--handeye` 可覆盖。实时采集为检测、复测和验证传递彩色内参，详见[相机配置](../../README_zh.md#硬件配置)。
 
 ## 流程
 

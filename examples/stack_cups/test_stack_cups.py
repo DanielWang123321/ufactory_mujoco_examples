@@ -149,9 +149,9 @@ def test_config_and_cli_options(tmp_path, monkeypatch):
     observed_viewer: list[bool] = []
     orig_init = demo.StackCupRobot.__init__
 
-    def spy_init(self, *, viewer: bool, calibration=None):
+    def spy_init(self, *, viewer: bool, calibration=None, scene=demo.SCENE):
         observed_viewer.append(viewer)
-        orig_init(self, viewer=False, calibration=calibration)
+        orig_init(self, viewer=False, calibration=calibration, scene=scene)
 
     monkeypatch.setattr(demo.StackCupRobot, "__init__", spy_init)
     monkeypatch.setattr(

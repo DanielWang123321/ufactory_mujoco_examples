@@ -19,6 +19,8 @@ python -m examples.obstacle_avoidance --start-pose 350 -200 300 180 0 0 --goal-p
 | `--start-pose X Y Z R P Y` | 抓取抬升后的起始悬停位姿（mm，外旋 XYZ 角度），默认 `[350, -200, 300, 180, 0, 0]`。 |
 | `--goal-pose X Y Z R P Y` | 绕障后的目标悬停位姿，默认 `[350, 200, 300, 180, 0, 0]`（其 XY 即放置点）。 |
 | `--seed N` | 随机种子（控制逆解初值、RRT 搜索与路径简化，默认 `0`）。 |
+| `--camera-type` | 当 `camera.model` 为 `auto` 时的相机系列（`realsense` -> `d435`，`orbbec` -> `gemini_305`）。 |
+| `--camera-model` | 仿真显示并参与避障碰撞检查的腕部相机与 3 mm 支架模型（`auto`、`d435`、`gemini_305`、`d405`、`zed_x_nano`、`camera_stand`、`none`）。 |
 | `--config PATH` | 配置文件路径（默认 [`config.yaml`](config.yaml)）。 |
 | `--report PATH` | JSON 运行报告路径（默认 `build/obstacle_avoidance/sim_report.json`）。 |
 

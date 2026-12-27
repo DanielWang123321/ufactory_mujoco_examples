@@ -267,9 +267,9 @@ def test_config_yaml_headless_and_viewer_defaults(tmp_path, monkeypatch):
     observed_viewer: list[bool] = []
     orig_init = demo.CupRobot.__init__
 
-    def spy_init(self, *, viewer: bool, calibration=None):
+    def spy_init(self, *, viewer: bool, calibration=None, scene=demo.SCENE):
         observed_viewer.append(viewer)
-        orig_init(self, viewer=False, calibration=calibration)
+        orig_init(self, viewer=False, calibration=calibration, scene=scene)
 
     monkeypatch.setattr(demo.CupRobot, "__init__", spy_init)
     monkeypatch.setattr(demo, "run_pick_cup", lambda *_a, **_kw: {"error_mm": 0.0})

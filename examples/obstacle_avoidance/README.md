@@ -19,6 +19,8 @@ python -m examples.obstacle_avoidance --start-pose 350 -200 300 180 0 0 --goal-p
 | `--start-pose X Y Z R P Y` | Initial hover pose after lifting the block (mm, extrinsic XYZ angles), default `[350, -200, 300, 180, 0, 0]`. |
 | `--goal-pose X Y Z R P Y` | Goal hover pose after clearing the obstacle, default `[350, 200, 300, 180, 0, 0]` (its XY is the placement target). |
 | `--seed N` | Random seed for IK initial guesses, RRT search, and path shortcutting (default `0`). |
+| `--camera-type` | Camera family used when `camera.model` is `auto` (`realsense` -> `d435`, `orbbec` -> `gemini_305`). |
+| `--camera-model` | Wrist camera & 3 mm bracket model shown and collision-checked (`auto`, `d435`, `gemini_305`, `d405`, `zed_x_nano`, `camera_stand`, `none`). |
 | `--config PATH` | Configuration file path (default [`config.yaml`](config.yaml)). |
 | `--report PATH` | JSON run report path (default `build/obstacle_avoidance/sim_report.json`). |
 

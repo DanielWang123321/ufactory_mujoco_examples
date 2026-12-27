@@ -11,9 +11,10 @@ import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration, apply_calibration_to_model
 from ufactory_mujoco.grippers import gripper_object_contact_forces_n
-from ufactory_mujoco.ik import solve_ik_trajectory
+from ufactory_mujoco.kinematics import solve_ik_trajectory
 from ufactory_mujoco.sim_robot import SimRobot
 
+from .camera_models import ensure_scene_resolved
 from .motion import smooth_step_durations
 
 
@@ -64,7 +65,7 @@ class TaskSimRobot(SimRobot):
         self.force_feedback = False
         self.force_body: str | None = None
         self.last_force_update = -1.0
-        super().__init__(scene, viewer=viewer)
+        super().__init__(ensure_scene_resolved(scene), viewer=viewer)
         self._configure_model()
         if calibration is not None:
             apply_calibration_to_model(self.model, calibration, self.data)

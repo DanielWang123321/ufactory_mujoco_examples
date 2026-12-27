@@ -18,6 +18,7 @@ from ufactory_mujoco.calibration import (
 )
 from ufactory_mujoco.safety import SafetyGateError
 
+from common.camera_models import resolve_task_scene
 from common.cli import build_parser, resolve_run_options
 from common.paths import DEFAULT_HANDEYE_YAML, ORBBEC_HANDEYE_YAML, SAMPLE_CALIBRATION_YAML
 from common.sim2real import (
@@ -120,7 +121,7 @@ def test_verify_controller_tcp_offset_and_fk_gate():
     from examples.pick_cup import pick_cup as task
 
     calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
-    model = mujoco.MjModel.from_xml_path(str(task.SCENE))
+    model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(task.SCENE)))
     data = mujoco.MjData(model)
     apply_calibration_to_model(model, calib, data)
     q = np.array([0.0, -0.55, -0.45, 0.0, 1.00, 0.0], dtype=np.float64)

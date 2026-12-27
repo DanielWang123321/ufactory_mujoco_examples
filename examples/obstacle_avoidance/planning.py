@@ -14,14 +14,16 @@ from typing import Any
 import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
-from ufactory_mujoco.collision import CollisionChecker
-from ufactory_mujoco.ik import solve_ik
-from ufactory_mujoco.path_planning import (
+from ufactory_mujoco.kinematics import solve_ik
+from ufactory_mujoco.planning import (
+    CollisionChecker,
     PlanningError,
     plan_collision_free,
     shortcut_path,
 )
 from ufactory_mujoco.trajectory import JointTrajectory, plan_joint_waypoints
+
+from common.camera_models import ensure_scene_resolved, resolve_camera_model
 
 SCENE = Path(__file__).with_name("scene.xml")
 SITE = "attachment_site"
@@ -76,10 +78,13 @@ class Options:
     max_velocity_rad_s: float = 0.65
     max_acceleration_rad_s2: float = 2.0
     timestep_s: float = DT
+    camera_type: str = "realsense"
+    camera_model: str = "auto"
 
     def validate(self) -> None:
         pose_to_target(self.start_pose)
         pose_to_target(self.goal_pose)
+        resolve_camera_model(self.camera_type, self.camera_model)
         for key in ("seed", "max_iterations", "shortcut_iterations"):
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -145,10 +150,11 @@ class SceneChecker(CollisionChecker):
 
     def __init__(self, scene=SCENE, *, clearance_m=0.01, carried: CarriedState | None = None):
         super().__init__(
-            scene,
+            ensure_scene_resolved(scene),
             safety_margin=clearance_m,
             query_margin=max(0.05, clearance_m * 2),
             ignore_pairs=MOUNT_PAIRS,
+            ignore_intra_gripper=False,
         )
         mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key("home").id)
         for joint in range(self.model.njnt):

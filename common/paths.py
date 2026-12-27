@@ -48,6 +48,14 @@ def ensure_ufactory_mujoco() -> None:
         sys.path.insert(0, root)
 
 
+def upstream_models_root() -> Path:
+    """Return the active ``ufactory_mujoco`` atomic models directory."""
+    ensure_ufactory_mujoco()
+    from ufactory_mujoco.robots import MODELS_ROOT
+
+    return Path(MODELS_ROOT)
+
+
 def resolve_repo_path(value: str | Path) -> Path:
     """Resolve a user/config path: relative paths that do not exist in the current directory
     are taken relative to the repository root."""

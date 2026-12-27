@@ -14,9 +14,8 @@ import mujoco
 import numpy as np
 import yaml
 from ufactory_mujoco.calibration import KinematicsCalibration
-from ufactory_mujoco.ik import solve_ik
+from ufactory_mujoco.kinematics import solve_ik
 from ufactory_mujoco.safety import SafetyGateError
-from ufactory_mujoco.task_geometry import GRIP_DOWN_QUAT
 
 from common.camera import (  # noqa: F401  # re-exported for the examples
     DEFAULT_CAMERA_FPS,
@@ -28,6 +27,7 @@ from common.camera import (  # noqa: F401  # re-exported for the examples
     capture_rgbd_frame,
     create_camera_stream,
 )
+from common.geometry import GRIP_DOWN_QUAT
 from common.paths import DEFAULT_HANDEYE_YAML, resolve_repo_path
 from common.sim2real import flange_pose, make_collision_checker
 
@@ -320,7 +320,9 @@ def solve_camera_lookdown_q(
     """
     handeye = load_handeye_calibration(handeye_yaml)
     x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    checker = make_collision_checker(scene_path, calibration, ignore_bodies=ignore_bodies)
+    checker = make_collision_checker(
+        scene_path, calibration, ignore_bodies=ignore_bodies, handeye=handeye
+    )
 
     c_xy = np.asarray(target_xy_m, dtype=np.float64).reshape(2)
     model = checker.model

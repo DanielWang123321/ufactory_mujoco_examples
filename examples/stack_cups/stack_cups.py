@@ -16,10 +16,10 @@ import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration
 from ufactory_mujoco.grippers import bodies_in_contact
-from ufactory_mujoco.task_geometry import GRIP_DOWN_QUAT
 
 from common import cli
-from common.geometry import angle_deg, rotate_axis_up_quat, yaw_rotate_quat
+from common.camera_models import resolve_task_scene
+from common.geometry import GRIP_DOWN_QUAT, angle_deg, rotate_axis_up_quat, yaw_rotate_quat
 from common.objects.paper_cup import CUP_HEIGHT_M, GRASP_AXIS_OFFSET_M, sideways_cup_mujoco_pose
 from common.sim import (
     TaskError,
@@ -145,8 +145,14 @@ class GraspMonitor:
 class StackCupRobot(TaskSimRobot):
     """Task robot for several cups (G2 force feedback on the active cup, priority finger friction)."""
 
-    def __init__(self, *, viewer: bool, calibration: KinematicsCalibration | None = None):
-        super().__init__(SCENE, viewer=viewer, calibration=calibration)
+    def __init__(
+        self,
+        *,
+        viewer: bool,
+        calibration: KinematicsCalibration | None = None,
+        scene: str | Path = SCENE,
+    ):
+        super().__init__(scene, viewer=viewer, calibration=calibration)
 
     def _configure_model(self) -> None:
         # High-friction fingers win via contact priority; cup-to-cup contacts keep low friction.
@@ -593,6 +599,9 @@ def _run(args) -> None:
     num_cups = int(args.num_cups) if args.num_cups is not None else int(task_cfg.get("num_cups", 2))
 
     if opts.mode == "sim":
+        scene_path = resolve_task_scene(
+            SCENE, camera_type=opts.camera_type, camera_model=opts.camera_model
+        )
         if args.target_xy is not None:
             target_xy = np.asarray(args.target_xy, dtype=np.float64)
         elif task_cfg.get("target_xy") is not None:
@@ -616,7 +625,10 @@ def _run(args) -> None:
                 for i in range(len(vals) // 3)
             ]
 
-        with StackCupRobot(viewer=not opts.headless) as robot:
+        robot_kwargs: dict[str, Any] = {"viewer": not opts.headless}
+        if scene_path != SCENE:
+            robot_kwargs["scene"] = scene_path
+        with StackCupRobot(**robot_kwargs) as robot:
             metrics = run_stack_cups(
                 robot,
                 num_cups=num_cups,
@@ -631,6 +643,11 @@ def _run(args) -> None:
                 "success": True,
                 "num_cups": num_cups,
                 "target_xy_m": target_xy.tolist(),
+                "camera": {
+                    "type": opts.camera_type,
+                    "model": opts.camera_model,
+                    "scene_xml": str(scene_path),
+                },
                 "metrics": metrics,
             },
         )
@@ -651,6 +668,7 @@ def _run(args) -> None:
         calibration_path=opts.calibration_path,
         handeye_path=opts.handeye_path,
         camera_type=opts.camera_type,
+        camera_model=opts.camera_model,
         camera_serial=opts.camera_serial,
         cup_poses_override=args.cup_poses,
         target_xy_override=target_override,

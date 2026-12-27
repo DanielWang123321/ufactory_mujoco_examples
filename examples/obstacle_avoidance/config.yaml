@@ -4,6 +4,11 @@ headless: false
 seed: 0
 report: build/obstacle_avoidance/sim_report.json
 
+camera:
+  # Wrist camera visual & collision model: realsense->d435, orbbec->gemini_305, or explicit model.
+  type: realsense
+  model: auto
+
 task:
   # Loaded transfer endpoints after pickup / before placement.
   # Base-frame G2 attachment_site: mm, extrinsic XYZ RPY degrees.

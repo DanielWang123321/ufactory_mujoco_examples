@@ -626,6 +626,89 @@ def detect_nut_near(
     }
 
 
+def _refine_screw_tip_xy(
+    color_bgr: np.ndarray,
+    fg_mask: np.ndarray,
+    fov_mask: np.ndarray,
+    screw_px: np.ndarray,
+    *,
+    center_xy: np.ndarray,
+    local_table_z: float,
+    height_mm: float,
+    t_base_cam: np.ndarray,
+    cam_cfg: dict[str, Any],
+    max_shift_m: float = 0.0055,
+) -> np.ndarray:
+    """Refine look-down screw XY against one-sided stereo-IR glare dropout on chrome tips."""
+    if float(np.linalg.norm(t_base_cam[:2, 3] - center_xy)) > 0.045:
+        return center_xy
+    z_tip = float(local_table_z) + float(height_mm) / 1000.0
+    k_mat = np.asarray(cam_cfg["K"], dtype=np.float64)
+    p_cam = (
+        np.linalg.inv(t_base_cam)
+        @ np.array([center_xy[0], center_xy[1], z_tip, 1.0], dtype=np.float64)
+    )[:3]
+    if float(p_cam[2]) <= 0.08:
+        return center_xy
+
+    u0, v0 = (k_mat @ (p_cam / p_cam[2]))[:2]
+    r_tip_px = float(
+        0.5 * (k_mat[0, 0] + k_mat[1, 1]) * (0.5 * SCREW_THREAD_DIAM_MM / 1000.0) / float(p_cam[2])
+    )
+    h, w = color_bgr.shape[:2]
+    half = max(24, int(round(2.8 * r_tip_px)))
+    x0, x1 = max(0, int(round(u0)) - half), min(w, int(round(u0)) + half)
+    y0, y1 = max(0, int(round(v0)) - half), min(h, int(round(v0)) + half)
+    if x1 - x0 >= 20 and y1 - y0 >= 20 and r_tip_px >= 10.0:
+        roi_gray = cv2.GaussianBlur(
+            cv2.cvtColor(color_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY), (5, 5), 1.2
+        )
+        r_min = max(8, int(math.floor(0.78 * r_tip_px)))
+        r_max = max(r_min + 2, int(math.ceil(1.22 * r_tip_px)))
+        circles = cv2.HoughCircles(
+            roi_gray,
+            cv2.HOUGH_GRADIENT,
+            dp=1.0,
+            minDist=max(12.0, r_tip_px),
+            param1=80,
+            param2=18,
+            minRadius=r_min,
+            maxRadius=r_max,
+        )
+        if circles is not None:
+            o_base = t_base_cam[:3, 3]
+            for circle in circles[0]:
+                u_c, v_c = float(x0 + circle[0]), float(y0 + circle[1])
+                vi = min(h - 1, max(0, int(round(v_c))))
+                ui = min(w - 1, max(0, int(round(u_c))))
+                if not fg_mask[vi, ui]:
+                    continue
+                ray = deproject_pixels_to_cam(
+                    np.array([[u_c, v_c]], dtype=np.float64), np.ones(1), cam_cfg
+                )[0]
+                d_base = t_base_cam[:3, :3] @ ray
+                if abs(float(d_base[2])) < 0.25:
+                    continue
+                xy_cand = o_base[:2] + ((z_tip - float(o_base[2])) / float(d_base[2])) * d_base[:2]
+                if float(np.linalg.norm(xy_cand - center_xy)) <= float(max_shift_m):
+                    return xy_cand
+
+    sil = _refine_circular_silhouette_xy(
+        fg_mask,
+        fov_mask,
+        screw_px,
+        plane_z_m=float(local_table_z) + 0.5 * (SCREW_HEAD_LEN_MM / 1000.0),
+        t_base_cam=t_base_cam,
+        cam_cfg=cam_cfg,
+        ref_xy_m=center_xy,
+        diam_range_mm=(16.0, 25.0),
+        max_shift_m=max_shift_m,
+    )
+    if sil is not None:
+        return sil[0]
+    return center_xy
+
+
 def detect_screw_near(
     color_bgr: np.ndarray,
     depth_m: np.ndarray,
@@ -662,7 +745,10 @@ def detect_screw_near(
         }
 
     pts_base = scene["pts_base"]
+    px_all = scene["px_all"]
     fg_all = scene["fg_all"]
+    fg_mask = scene["fg_mask"]
+    fov_mask = scene["fov_mask"]
 
     dist_to_exp = np.linalg.norm(pts_base[:, :2] - exp_xy, axis=1)
     bg_ring = (
@@ -701,6 +787,7 @@ def detect_screw_near(
         & (pts_base[:, 2] <= local_table_z + 0.054)
     )
     screw_pts = pts_base[full_screw_mask]
+    screw_px = px_all[full_screw_mask]
     rel_z = screw_pts[:, 2] - local_table_z
     height_p98_mm = float(np.percentile(rel_z, 98.0) * 1000.0)
     if not (34.0 <= height_p98_mm <= 52.0):
@@ -710,9 +797,20 @@ def detect_screw_near(
             "reason": f"screw_height_out_of_range({height_p98_mm:.1f}mm)",
         }
 
-    # Use upper shaft tip (z >= 25 mm) for coaxial center so any base glue/shadow doesn't bias XY
+    # Use upper shaft tip (z >= 25 mm) for coaxial center, then refine against chrome-tip IR dropout
     tip_pts = screw_pts[rel_z >= 0.025]
     center_xy = np.median(tip_pts[:, :2], axis=0) if len(tip_pts) >= 20 else top_xy
+    center_xy = _refine_screw_tip_xy(
+        color_bgr,
+        fg_mask,
+        fov_mask,
+        screw_px,
+        center_xy=center_xy,
+        local_table_z=local_table_z,
+        height_mm=height_p98_mm,
+        t_base_cam=t_base_cam,
+        cam_cfg=cam_cfg,
+    )
 
     try:
         validate_xy_in_workspace(center_xy, "Detected screw center", workspace_bounds)

@@ -17,7 +17,7 @@ from typing import Any
 import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_calibration
-from ufactory_mujoco.collision import CollisionChecker
+from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import (
     SafetyGateError,
     authorize_real_motion,
@@ -28,6 +28,7 @@ from ufactory_mujoco.safety import (
 from ufactory_mujoco.xarm_robot import XArmRobot
 
 from common.camera import CameraStream, create_camera_stream
+from common.camera_models import apply_handeye_mount_to_model, resolve_task_scene
 from common.motion import (
     interpolate_waypoint_chain,
     read_real_gripper_gap_mm,
@@ -128,9 +129,13 @@ class DigitalTwinReport:
 def make_cup_collision_checker(
     scene_path: str | Path,
     calibration: KinematicsCalibration | None = None,
+    *,
+    handeye: dict[str, Any] | None = None,
 ) -> CollisionChecker:
     """Arm self-collision and arm/gripper-vs-table checker (the cup is ignored)."""
-    return make_collision_checker(scene_path, calibration, ignore_bodies=(task.CUP,))
+    return make_collision_checker(
+        scene_path, calibration, ignore_bodies=(task.CUP,), handeye=handeye
+    )
 
 
 def select_safe_target_xy(
@@ -205,15 +210,17 @@ def run_digital_twin_preflight(
     q_return: np.ndarray | None = None,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
     headless: bool = False,
 ) -> DigitalTwinReport:
     """Run the full task in the calibrated digital twin and check the resulting joint stream.
 
     Checks every stream sample for joint limits, collisions and wrist-camera table clearance.
     """
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     handeye = load_handeye_calibration(handeye_yaml)
     x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    checker = make_cup_collision_checker(task.SCENE, calibration=calibration)
+    checker = make_cup_collision_checker(active_scene, calibration=calibration, handeye=handeye)
 
     q_start = np.asarray(q_init, dtype=np.float64).reshape(6).copy()
     phases = TwinPhaseWaypoints(q_init=q_start)
@@ -222,7 +229,12 @@ def run_digital_twin_preflight(
     min_col_dist_m = float("inf")
     metrics: dict[str, float] = {}
 
-    with task.CupRobot(viewer=not headless, calibration=calibration) as sim_robot:
+    with task.CupRobot(
+        viewer=not headless, calibration=calibration, scene=active_scene
+    ) as sim_robot:
+        apply_handeye_mount_to_model(
+            sim_robot.model, sim_robot.data, handeye, extra_data=sim_robot.eval_data
+        )
 
         def update_camera_clearance() -> None:
             nonlocal min_cam_z_m
@@ -309,10 +321,13 @@ def _checked_hover_stream(
     calibration: KinematicsCalibration,
     handeye_path: str | Path,
     table_z_m: float,
+    scene_path: str | Path | None = None,
 ) -> np.ndarray:
     """Check the complete near-view approach before sending its first joint command."""
-    checker = make_cup_collision_checker(task.SCENE, calibration)
-    x_fc = np.asarray(load_handeye_calibration(handeye_path)["extrinsics"]["X_flange_cam"])
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
+    handeye = load_handeye_calibration(handeye_path)
+    checker = make_cup_collision_checker(active_scene, calibration, handeye=handeye)
+    x_fc = np.asarray(handeye["extrinsics"]["X_flange_cam"])
     stream = interpolate_waypoint_chain(q_start, [q_hover], soft_landing=True)
     fk = mujoco.MjData(checker.model)
     for q in stream:
@@ -339,13 +354,15 @@ def _refine_cup_before_grasp(
     camera_context: dict[str, Any],
     save_vis_path: str | Path | None,
     result_payload: dict[str, Any],
+    scene_path: str | Path | None = None,
 ) -> tuple[CupPoseEstimate, DigitalTwinReport]:
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     cam_hover_z_m = CAM_HOVER_Z_REALSENSE_M if camera_type == "realsense" else CAM_HOVER_Z_M
     q_hover = solve_camera_lookdown_q(
         cup_pose.cup_center_xy_m,
         z_cam_m=cam_hover_z_m,
         q_seed=q_obs,
-        scene_path=task.SCENE,
+        scene_path=active_scene,
         calibration=calibration,
         handeye_yaml=handeye_path,
         ignore_bodies=(task.CUP,),
@@ -356,6 +373,7 @@ def _refine_cup_before_grasp(
         calibration=calibration,
         handeye_path=handeye_path,
         table_z_m=cup_pose.table_z_m,
+        scene_path=active_scene,
     )
     result_payload["camera_approach_sha256"] = stream_sha256(hover_stream)
     print(f"[Refine] Moving the camera {cam_hover_z_m * 1000:.0f} mm above the cup ...", flush=True)
@@ -399,6 +417,7 @@ def _refine_cup_before_grasp(
             q_return=q_obs,
             calibration=calibration,
             handeye_yaml=handeye_path,
+            scene_path=active_scene,
             headless=True,
         )
         result_payload["refined_digital_twin"] = report.as_dict()
@@ -419,6 +438,7 @@ def run_sim2real_pipeline(
     calibration_path: str | Path = DEFAULT_CALIBRATION_YAML,
     handeye_path: str | Path | None = None,
     camera_type: str = "realsense",
+    camera_model: str = "auto",
     camera_serial: str = "",
     cup_pose_override: tuple[float, float, float] | None = None,
     target_xy_override: tuple[float, float] | None = None,
@@ -435,7 +455,14 @@ def run_sim2real_pipeline(
         raise ValueError(f"Unsupported hardware mode: {mode!r}")
     enforce_single_cycle(cycles, mode)
 
-    handeye_path, camera_context = camera_run_context(camera_type, handeye_path)
+    active_scene = resolve_task_scene(
+        task.SCENE, camera_type=camera_type, camera_model=camera_model
+    )
+    handeye_path, camera_context = camera_run_context(
+        camera_type, handeye_path, camera_model=camera_model
+    )
+    camera_context["camera"]["scene_xml"] = str(active_scene)
+    handeye_data = load_handeye_calibration(handeye_path)
     result_payload: dict[str, Any] = {
         "mode": mode,
         "ok": False,
@@ -451,7 +478,7 @@ def run_sim2real_pipeline(
             ip,
             robot="xarm6",
             gripper="gripper_g2",
-            model_path=task.SCENE,
+            model_path=active_scene,
             calibration=calib,
             read_only=True,
         ) as robot,
@@ -517,6 +544,7 @@ def run_sim2real_pipeline(
             q_init=q_obs,
             calibration=calib,
             handeye_yaml=handeye_path,
+            scene_path=active_scene,
             headless=headless,
         )
         result_payload["digital_twin"] = twin_report.as_dict()
@@ -564,7 +592,7 @@ def run_sim2real_pipeline(
             write_json_report(report_path, result_payload)
             return result_payload
 
-        checker = make_cup_collision_checker(task.SCENE, calibration=calib)
+        checker = make_cup_collision_checker(active_scene, calibration=calib, handeye=handeye_data)
         if mode == "sdk-sim":
             print(
                 "[SDK-Sim] Replaying in the controller simulation (arm stays still) ...", flush=True
@@ -631,6 +659,7 @@ def run_sim2real_pipeline(
                 camera_context=camera_context,
                 save_vis_path=save_vis_path,
                 result_payload=result_payload,
+                scene_path=active_scene,
             )
         stream_waypoints_on_real(robot, twin_report.phases.approach_waypoints, soft_landing=True)
 
@@ -699,7 +728,7 @@ def run_sim2real_pipeline(
                     target_xy,
                     z_cam_m=POST_VERIFY_CAM_Z_M,
                     q_seed=q_obs,
-                    scene_path=task.SCENE,
+                    scene_path=active_scene,
                     calibration=calib,
                     handeye_yaml=handeye_path,
                     ignore_bodies=(task.CUP,),
@@ -710,6 +739,7 @@ def run_sim2real_pipeline(
                     calibration=calib,
                     handeye_path=handeye_path,
                     table_z_m=cup_pose.table_z_m,
+                    scene_path=active_scene,
                 )
                 result_payload["post_verify_approach_sha256"] = stream_sha256(verify_stream)
                 print(

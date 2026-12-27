@@ -18,11 +18,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from ufactory_mujoco.calibration import KinematicsCalibration
 from ufactory_mujoco.grippers import bodies_in_contact
-from ufactory_mujoco.ik import solve_ik_trajectory
-from ufactory_mujoco.task_geometry import GRIP_DOWN_QUAT
+from ufactory_mujoco.kinematics import solve_ik_trajectory
 
 from common import cli
-from common.geometry import angle_deg, canonical_quat
+from common.camera_models import resolve_task_scene
+from common.geometry import GRIP_DOWN_QUAT, angle_deg, canonical_quat
 from common.motion import smooth_step_durations
 from common.sim import (
     ForceFeedbackGains,
@@ -269,8 +269,14 @@ class ScrewNutRobot(TaskSimRobot):
         target_n=6.0, gain_mm_per_n=0.03, max_step_mm=0.15, speed_percent=20, force_percent=25
     )
 
-    def __init__(self, *, viewer: bool, calibration: KinematicsCalibration | None = None):
-        super().__init__(SCENE, viewer=viewer, calibration=calibration)
+    def __init__(
+        self,
+        *,
+        viewer: bool,
+        calibration: KinematicsCalibration | None = None,
+        scene: str | Path = SCENE,
+    ):
+        super().__init__(scene, viewer=viewer, calibration=calibration)
         self.force_body = NUT_BODY
 
     def _configure_model(self) -> None:
@@ -494,27 +500,30 @@ def _configure_initial_scene(
     nut_pose: InitialNutPose | None,
     screw_xy: np.ndarray,
     q_init: np.ndarray | None,
-) -> float:
+    *,
+    screw_table_z_m: float | None = None,
+) -> tuple[float, float]:
     """Apply the optional initial arm state, the glued screw position, and the free nut pose."""
     active_nut = nut_pose if nut_pose is not None else InitialNutPose()
-    table_z = float(active_nut.table_z_m)
+    nut_table_z = float(active_nut.table_z_m)
+    screw_table_z = nut_table_z if screw_table_z_m is None else float(screw_table_z_m)
 
     table_geom_id = robot.model.geom("table").id
-    robot.model.geom_pos[table_geom_id, 2] = table_z
+    robot.model.geom_pos[table_geom_id, 2] = nut_table_z
 
     # The screw body is fixed (glued upright on the table at screw_xy).
     screw_body_id = robot.model.body(SCREW_BODY).id
     robot.model.body_pos[screw_body_id] = [
         float(screw_xy[0]),
         float(screw_xy[1]),
-        table_z,
+        screw_table_z,
     ]
     glue_geom_id = mujoco.mj_name2id(robot.model, mujoco.mjtObj.mjOBJ_GEOM, "glue_pad")
     if glue_geom_id >= 0:
         robot.model.geom_pos[glue_geom_id] = [
             float(screw_xy[0]),
             float(screw_xy[1]),
-            table_z + 0.0003,
+            screw_table_z + 0.0003,
         ]
 
     # Recompute model constants before writing custom qpos (mj_setConst resets qpos to qpos0).
@@ -529,7 +538,7 @@ def _configure_initial_scene(
 
     mujoco.mj_forward(robot.model, robot.data)
     mujoco.mj_forward(robot.model, robot.eval_data)
-    return table_z
+    return nut_table_z, screw_table_z
 
 
 def _plan_ratchet_strokes(thread_turns: float) -> list[float]:
@@ -666,6 +675,7 @@ def run_screw_nut(
     *,
     nut_pose: InitialNutPose | None = None,
     screw_xy: np.ndarray | None = None,
+    screw_table_z_m: float | None = None,
     thread_turns: float = DEFAULT_THREAD_TURNS,
     commanded_pitch_m: float = SCREW_PITCH_M,
     simulated_slip_ratio: float = 0.0,
@@ -683,7 +693,13 @@ def run_screw_nut(
         else np.asarray(screw_xy, dtype=np.float64).reshape(2)
     )
     active_nut_pose = nut_pose if nut_pose is not None else InitialNutPose()
-    table_z = _configure_initial_scene(robot, active_nut_pose, active_screw_xy, q_init)
+    nut_table_z, screw_table_z = _configure_initial_scene(
+        robot,
+        active_nut_pose,
+        active_screw_xy,
+        q_init,
+        screw_table_z_m=screw_table_z_m,
+    )
 
     print(f"Prepare: open gripper to {PRE_GRASP_GAP_MM:.1f} mm and let the nut settle", flush=True)
     robot.set_gripper_command(PRE_GRASP_GAP_MM, speed_percent=40, force_percent=20)
@@ -692,11 +708,11 @@ def run_screw_nut(
 
     expected_nut_xy = np.array([active_nut_pose.xy_m[0], active_nut_pose.xy_m[1]], dtype=np.float64)
     approach_pos = np.array(
-        [expected_nut_xy[0], expected_nut_xy[1], table_z + APPROACH_TCP_Z_M],
+        [expected_nut_xy[0], expected_nut_xy[1], nut_table_z + APPROACH_TCP_Z_M],
         dtype=np.float64,
     )
     capture_pos = np.array(
-        [active_screw_xy[0], active_screw_xy[1], table_z + CAPTURE_SCREW_TCP_Z_M],
+        [active_screw_xy[0], active_screw_xy[1], screw_table_z + CAPTURE_SCREW_TCP_Z_M],
         dtype=np.float64,
     )
 
@@ -719,10 +735,10 @@ def run_screw_nut(
 
     # Pre-grasp gate: confirm the nut is present and refine its XY before the soft-landing descent.
     measured_nut_pos, pre_grasp_delta_mm = _measure_nut_before_grasp(
-        robot, expected_nut_xy, table_z=table_z
+        robot, expected_nut_xy, table_z=nut_table_z
     )
     grasp_pos = np.array(
-        [measured_nut_pos[0], measured_nut_pos[1], table_z + GRASP_TCP_Z_M],
+        [measured_nut_pos[0], measured_nut_pos[1], nut_table_z + GRASP_TCP_Z_M],
         dtype=np.float64,
     )
     print(
@@ -753,7 +769,7 @@ def run_screw_nut(
     print("Lift the nut and move above the glued screw", flush=True)
     robot.active_waypoint_sink = active_wps.lift_align_waypoints
     lift_pos = np.array(
-        [measured_nut_pos[0], measured_nut_pos[1], table_z + LIFT_TCP_Z_M],
+        [measured_nut_pos[0], measured_nut_pos[1], max(nut_table_z, screw_table_z) + LIFT_TCP_Z_M],
         dtype=np.float64,
     )
     robot.move_cartesian_smooth(lift_pos, grasp_quat, 1.1, steps=22, soft_landing=False, wait=False)
@@ -765,7 +781,7 @@ def run_screw_nut(
         raise TaskError("Lift failed: nut did not leave the table")
 
     hover_pos = np.array(
-        [active_screw_xy[0], active_screw_xy[1], table_z + HOVER_SCREW_TCP_Z_M],
+        [active_screw_xy[0], active_screw_xy[1], screw_table_z + HOVER_SCREW_TCP_Z_M],
         dtype=np.float64,
     )
     robot.move_cartesian_smooth(hover_pos, grasp_quat, 1.4, steps=28, soft_landing=True, wait=True)
@@ -791,7 +807,7 @@ def run_screw_nut(
         [
             live_screw_pos[0],
             live_screw_pos[1],
-            table_z + CAPTURE_SCREW_TCP_Z_M,
+            screw_table_z + CAPTURE_SCREW_TCP_Z_M,
         ],
         dtype=np.float64,
     )
@@ -805,7 +821,7 @@ def run_screw_nut(
     )
     robot.active_waypoint_sink = None
     capture_nut_pos, _ = _nut_pose(robot)
-    capture_rel_z = float(capture_nut_pos[2] - table_z)
+    capture_rel_z = float(capture_nut_pos[2] - screw_table_z)
 
     print(
         f"Helical threading: {thread_turns:.2f} turns ({thread_turns * 360.0:.0f} deg) "
@@ -833,7 +849,7 @@ def run_screw_nut(
         st_turns = strokes[stroke_idx]
         nut_before, _ = _nut_pose(robot)
         dz = st_turns * float(commanded_pitch_m)
-        current_tcp_z = max(table_z + THREAD_END_TCP_Z_M, current_tcp_z - dz - 0.0002)
+        current_tcp_z = max(screw_table_z + THREAD_END_TCP_Z_M, current_tcp_z - dz - 0.0002)
         stroke_target_pos = np.array(
             [active_screw_xy[0], active_screw_xy[1], current_tcp_z],
             dtype=np.float64,
@@ -844,8 +860,8 @@ def run_screw_nut(
         stroke_steps = max(20, round(20 * st_turns))
         eff_turns = st_turns * max(0.1, 1.0 - float(simulated_slip_ratio))
         stop_nut_z_m = (
-            (table_z + SCREW_HEAD_LEN_M + 0.00012)
-            if current_tcp_z <= table_z + THREAD_END_TCP_Z_M + 0.0005
+            (screw_table_z + SCREW_HEAD_LEN_M + 0.00012)
+            if current_tcp_z <= screw_table_z + THREAD_END_TCP_Z_M + 0.0005
             else None
         )
         helical_info = robot.move_helical_down(
@@ -880,9 +896,9 @@ def run_screw_nut(
         print(
             f"  Stroke {stroke_idx + 1}/{len(strokes)} ({st_turns:.2f} turns): "
             f"J6 [{helical_info['j6_start_deg']:.1f} -> {helical_info['j6_end_deg']:.1f}] deg, "
-            f"TCP Z={(current_tcp_z - table_z) * 1000:.2f} mm, "
-            f"nut height {(nut_before[2] - table_z) * 1000:.2f} -> "
-            f"{(nut_after[2] - table_z) * 1000:.2f} mm",
+            f"TCP Z={(current_tcp_z - screw_table_z) * 1000:.2f} mm, "
+            f"nut height {(nut_before[2] - screw_table_z) * 1000:.2f} -> "
+            f"{(nut_after[2] - screw_table_z) * 1000:.2f} mm",
             flush=True,
         )
 
@@ -890,13 +906,13 @@ def run_screw_nut(
         if (
             stroke_idx == len(strokes) - 1
             and z_adapt_count > 0
-            and current_tcp_z > table_z + THREAD_END_TCP_Z_M + 0.0012
+            and current_tcp_z > screw_table_z + THREAD_END_TCP_Z_M + 0.0012
             and extra_strokes_used < MAX_ADAPTIVE_EXTRA_STROKES
         ):
             strokes.append(RATCHET_STROKE_TURNS)
             extra_strokes_used += 1
             print(
-                f"    [Extra stroke #{extra_strokes_used}] TCP Z={(current_tcp_z - table_z) * 1000:.2f} mm "
+                f"    [Extra stroke #{extra_strokes_used}] TCP Z={(current_tcp_z - screw_table_z) * 1000:.2f} mm "
                 f"> seating target {THREAD_END_TCP_Z_M * 1000:.2f} mm; "
                 f"appending a {RATCHET_STROKE_TURNS:.2f}-turn stroke",
                 flush=True,
@@ -951,14 +967,14 @@ def run_screw_nut(
                 dz_up = Z_ADAPT_STEP_M
                 z_adapt_total_m += dz_up
                 current_tcp_z = min(
-                    table_z + CAPTURE_SCREW_TCP_Z_M,
+                    screw_table_z + CAPTURE_SCREW_TCP_Z_M,
                     current_tcp_z + dz_up,
                 )
                 print(
                     f"    [Z adaptation #{z_adapt_count}] stroke {stroke_idx + 1} regrip gap "
                     f"{meas_regrip_gap_mm:.2f} mm > {MAX_HEX_FLAT_GAP_MM:.1f} mm (touching the 29 mm "
                     f"flange); raising TCP Z +{dz_up * 1000:.1f} mm to "
-                    f"{(current_tcp_z - table_z) * 1000:.2f} mm to regrip the hex body",
+                    f"{(current_tcp_z - screw_table_z) * 1000:.2f} mm to regrip the hex body",
                     flush=True,
                 )
                 robot.set_gripper_command(REGRIP_OPEN_GAP_MM, speed_percent=60, force_percent=50)
@@ -1006,7 +1022,7 @@ def run_screw_nut(
 
     robot.active_waypoint_sink = active_wps.retreat_waypoints
     retreat_pos = np.array(
-        [active_screw_xy[0], active_screw_xy[1], table_z + RETREAT_TCP_Z_M],
+        [active_screw_xy[0], active_screw_xy[1], screw_table_z + RETREAT_TCP_Z_M],
         dtype=np.float64,
     )
     robot.move_vertical_hold_wrist(
@@ -1025,7 +1041,7 @@ def run_screw_nut(
     metrics = _verify_nut_seated(
         robot,
         screw_xy=active_screw_xy,
-        table_z=table_z,
+        table_z=screw_table_z,
         expected_rel_z=expected_rel_z,
         duration=1.0,
     )
@@ -1131,7 +1147,13 @@ def _run(args) -> None:
         screw_xy = np.array([float(cfg_screw_xy[0]), float(cfg_screw_xy[1])], dtype=np.float64)
 
     if opts.mode == "sim":
-        with ScrewNutRobot(viewer=not opts.headless) as robot:
+        scene_path = resolve_task_scene(
+            SCENE, camera_type=opts.camera_type, camera_model=opts.camera_model
+        )
+        robot_kwargs: dict[str, Any] = {"viewer": not opts.headless}
+        if scene_path != SCENE:
+            robot_kwargs["scene"] = scene_path
+        with ScrewNutRobot(**robot_kwargs) as robot:
             metrics = run_screw_nut(
                 robot, nut_pose=nut_pose, screw_xy=screw_xy, thread_turns=thread_turns
             )
@@ -1143,6 +1165,11 @@ def _run(args) -> None:
                 "nut_xy_m": list(nut_pose.xy_m),
                 "nut_yaw_deg": float(nut_pose.yaw_deg),
                 "screw_xy_m": [float(screw_xy[0]), float(screw_xy[1])],
+                "camera": {
+                    "type": opts.camera_type,
+                    "model": opts.camera_model,
+                    "scene_xml": str(scene_path),
+                },
                 "metrics": metrics,
             },
         )
@@ -1157,6 +1184,7 @@ def _run(args) -> None:
         calibration_path=opts.calibration_path,
         handeye_path=opts.handeye_path,
         camera_type=opts.camera_type,
+        camera_model=opts.camera_model,
         camera_serial=opts.camera_serial,
         nut_pose_override=nut_override,
         screw_xy_override=screw_override,

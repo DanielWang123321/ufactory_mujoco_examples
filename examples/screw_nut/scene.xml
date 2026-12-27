@@ -1,5 +1,6 @@
 <mujoco model="xarm6 screw nut threading">
-  <include file="../../../ufactory_mujoco/models/xarm6_with_gripper/xarm6_with_gripper.xml" />
+  <!-- Robot & wrist camera MJCF injected at runtime by common.camera_models.resolve_task_scene. -->
+  <compiler meshdir="assets" />
   <option timestep="0.001" integrator="implicitfast" />
   <statistic center="0.32 -0.05 0.18" extent="0.9" />
   <visual>

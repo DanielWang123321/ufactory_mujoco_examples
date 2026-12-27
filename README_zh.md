@@ -1,4 +1,4 @@
-# uf_mujoco_examples
+# ufactory_mujoco_examples
 
 [English](README.md) | [中文](README_zh.md)
 
@@ -37,14 +37,14 @@
 ```bash
 mkdir workspace && cd workspace
 git clone https://github.com/DanielWang123321/ufactory_mujoco.git
-git clone https://github.com/DanielWang123321/uf_mujoco_examples.git
+git clone https://github.com/DanielWang123321/ufactory_mujoco_examples.git
 
-cd uf_mujoco_examples
+cd ufactory_mujoco_examples
 pip install -e ".[dev]"          # 仿真 + 测试
 pip install -e ".[dev,real]"     # + xArm、RealSense 和 Orbbec SDK（相机 SDK 延迟导入）
 ```
 
-`ufactory_mujoco` 无需安装：场景文件按相对路径引用其模型，`common/paths.py` 会将其加入 `sys.path`。
+`ufactory_mujoco` 无需安装：`common/paths.py` 会将兄弟仓库加入 `sys.path`，`common/camera_models.py` 在运行时通过 `ufactory_mujoco.compose` 动态组合机械臂与腕部相机场景。
 
 ## 使用
 
@@ -64,7 +64,7 @@ python -m examples.pick_cup --mode real --confirm-real
 
 参数优先级：命令行 > `examples/<task>/config.yaml` > 代码默认值。`--report <file>.json` 保存运行报告。
 
-`camera.type` / `--camera-type` 默认为 `realsense`（D435/D435i，1280×720@30）；Gemini 305 使用 `--camera-type orbbec`（1280×800@30）。`--camera-serial` 使用所选相机 SDK 返回的序列号。`camera.handeye` 留空时按相机类型选择默认文件；显式 YAML 路径或 `--handeye` 优先。
+`camera.type` / `--camera-type` 默认为 `realsense`（D435/D435i，1280×720@30）；Gemini 305 使用 `--camera-type orbbec`（1280×800@30）。仿真可视化与数字孪生检查会根据 `camera.model` / `--camera-model`（默认 `auto` 随 `camera.type` 自动匹配，也可显式指定 `d435`、`gemini_305`、`d405`、`zed_x_nano`、`camera_stand` 或 `none`）显示上游 `ufactory_mujoco` 对应的 3 mm 相机支架与相机模型。`--camera-serial` 使用所选相机 SDK 返回的序列号。`camera.handeye` 留空时按相机类型选择默认文件；显式 YAML 路径或 `--handeye` 优先。
 
 ```bash
 python -m common.camera_check --duration 30                    # RGB-D 只读检查
@@ -78,7 +78,7 @@ python -m examples.pick_cup --mode dry-run --camera-type orbbec
 ## 硬件配置
 
 1. **标定文件**，放在 [`calibration/`](calibration/README_zh.md)：
-   - `xarm6_kinematics.yaml`：用 `ufactory_mujoco/scripts/gen_kinematics_params.py` 从 xArm 控制器读取的运动学标定；
+   - `xarm6_kinematics.yaml`：用 `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/` 从 xArm 控制器导出的运动学标定；
    - D435：[`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml)，本机 D435i 经 20 点 Bundle Adjustment 实测的法兰到彩色光学坐标系外参（配合控制器 Gripper G2 `tcp_offset = [0, 0, 172, 0, 0, 0]` 门禁校验）；更改支架前参阅[标定说明](calibration/README_zh.md)。
    - Gemini：`eye_in_hand.yaml`（格式见 [`eye_in_hand.example.yaml`](calibration/eye_in_hand.example.yaml)）。
 2. **机械臂 IP**：`config.yaml` 中的 `robot.ip` 或 `--ip`（默认 `192.168.1.60`）。
@@ -95,7 +95,7 @@ python -m examples.pick_cup --mode dry-run --camera-type orbbec
 ## 目录结构
 
 ```text
-uf_mujoco_examples/
+ufactory_mujoco_examples/
 ├── common/                 # 公共代码（不含具体任务逻辑）
 │   ├── paths.py            # 仓库路径，默认 IP 与标定文件
 │   ├── cli.py              # 公共命令行参数与 config.yaml 读取
@@ -104,6 +104,7 @@ uf_mujoco_examples/
 │   ├── motion.py           # 关节轨迹平滑、软着陆、真机流式下发
 │   ├── camera.py           # RealSense / Orbbec RGB-D 采集
 │   ├── camera_check.py     # RGB-D 视频流与深度只读健康检查
+│   ├── camera_models.py    # 复用上游 ufactory_mujoco 支架与相机 MJCF 模型解析
 │   ├── vision.py           # 手眼标定、投影、相机俯视逆解
 │   ├── sim2real.py         # 碰撞检测器、配置哈希、JSON 报告
 │   └── objects/            # 多示例共用的物体模型与感知辅助（纸杯）
@@ -114,7 +115,7 @@ uf_mujoco_examples/
 │   ├── sim2real.py         # 数字孪生预演、sdk-sim、真机执行
 │   ├── scene.xml, config.yaml, assets/（软链接）
 │   └── test_<task>.py
-├── assets/                 # 网格与生成脚本（纸杯、螺丝螺母、Gripper G2）
+├── assets/                 # 网格与生成脚本（纸杯、螺丝螺母、相机支架与相机原子软链接）
 ├── calibration/            # 默认/示例手眼标定与本机机器人标定
 └── tests/                  # 跨示例相机、感知与数字孪生回归测试
 ```

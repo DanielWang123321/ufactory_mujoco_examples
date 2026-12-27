@@ -15,15 +15,16 @@ import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration
 from ufactory_mujoco.grippers import bodies_in_contact
-from ufactory_mujoco.task_geometry import GRIP_DOWN_QUAT
 
 from common import cli
-from common.geometry import angle_deg, rotate_axis_up_quat, yaw_rotate_quat
+from common.camera_models import resolve_task_scene
+from common.geometry import GRIP_DOWN_QUAT, angle_deg, rotate_axis_up_quat, yaw_rotate_quat
 from common.objects.paper_cup import GRASP_AXIS_OFFSET_M
 from common.sim import (
     TaskError,
     TaskSimRobot,
     body_touches_geom,
+    configure_finger_contact_priority,
     contact_between,
     move_tcp_checked,
 )
@@ -127,9 +128,19 @@ class GraspMonitor:
 class CupRobot(TaskSimRobot):
     """Task robot for one paper cup (G2 force feedback: 2 N target on the cup)."""
 
-    def __init__(self, *, viewer: bool, calibration: KinematicsCalibration | None = None):
-        super().__init__(SCENE, viewer=viewer, calibration=calibration)
+    def __init__(
+        self,
+        *,
+        viewer: bool,
+        calibration: KinematicsCalibration | None = None,
+        scene: str | Path = SCENE,
+    ):
+        super().__init__(scene, viewer=viewer, calibration=calibration)
         self.force_body = CUP
+
+    def _configure_model(self) -> None:
+        # High-friction fingers win via contact priority over the cup and upstream G2 defaults.
+        configure_finger_contact_priority(self.model)
 
 
 def _require_bilateral(robot: CupRobot) -> None:
@@ -371,6 +382,9 @@ def _run(args) -> None:
     target_override = tuple(args.target_xy) if args.target_xy is not None else None
 
     if opts.mode == "sim":
+        scene_path = resolve_task_scene(
+            SCENE, camera_type=opts.camera_type, camera_model=opts.camera_model
+        )
         cup_est = None
         if cup_override is not None:
             from .perception import pose_estimate_from_manual
@@ -379,10 +393,24 @@ def _run(args) -> None:
         target_arr = (
             np.asarray(target_override, dtype=np.float64) if target_override is not None else None
         )
-        with CupRobot(viewer=not opts.headless) as robot:
+        robot_kwargs: dict[str, Any] = {"viewer": not opts.headless}
+        if scene_path != SCENE:
+            robot_kwargs["scene"] = scene_path
+        with CupRobot(**robot_kwargs) as robot:
             metrics = run_pick_cup(robot, cup_pose=cup_est, target_xy=target_arr)
         write_json_report(
-            opts.report_path, {"mode": "sim", "ok": True, "success": True, "metrics": metrics}
+            opts.report_path,
+            {
+                "mode": "sim",
+                "ok": True,
+                "success": True,
+                "camera": {
+                    "type": opts.camera_type,
+                    "model": opts.camera_model,
+                    "scene_xml": str(scene_path),
+                },
+                "metrics": metrics,
+            },
         )
         return
 
@@ -394,6 +422,7 @@ def _run(args) -> None:
         calibration_path=opts.calibration_path,
         handeye_path=opts.handeye_path,
         camera_type=opts.camera_type,
+        camera_model=opts.camera_model,
         camera_serial=opts.camera_serial,
         cup_pose_override=cup_override,
         target_xy_override=target_override,

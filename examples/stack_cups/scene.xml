@@ -1,5 +1,6 @@
 <mujoco model="xarm6 stack paper cups">
-  <include file="../../../ufactory_mujoco/models/xarm6_with_gripper/xarm6_with_gripper.xml" />
+  <!-- Robot & wrist camera MJCF injected at runtime by common.camera_models.resolve_task_scene. -->
+  <compiler meshdir="assets" />
   <option timestep="0.001" />
   <statistic center="0.28 0 0.30" extent="1.2" />
   <visual>

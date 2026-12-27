@@ -20,8 +20,8 @@ from typing import Any
 import mujoco
 import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_calibration
-from ufactory_mujoco.collision import CollisionChecker
-from ufactory_mujoco.ik import solve_ik
+from ufactory_mujoco.kinematics import solve_ik
+from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import (
     SafetyGateError,
     authorize_real_motion,
@@ -32,6 +32,7 @@ from ufactory_mujoco.safety import (
 from ufactory_mujoco.xarm_robot import XArmRobot
 
 from common.camera import CameraStream, create_camera_stream
+from common.camera_models import apply_handeye_mount_to_model, resolve_task_scene
 from common.motion import (
     interpolate_waypoint_chain,
     read_real_gripper_gap_mm,
@@ -80,7 +81,9 @@ OVERVIEW_CAM_Z_REALSENSE_M = 0.480
 OVERVIEW_TARGET_XY: tuple[float, float] = (0.38, -0.04)
 CAM_HOVER_Z_M = 0.250
 CAM_HOVER_Z_REALSENSE_M = 0.330
-MIN_VALID_NUT_GRASP_GAP_MM = 12.0  # below: empty grasp
+MIN_VALID_NUT_GRASP_GAP_MM = (
+    17.5  # below: empty grasp or bare M12 shaft (~15-16.5 mm at 16.5 mm target)
+)
 MAX_HEX_FLAT_GAP_MM = 21.2  # above at regrip: fingers are on the 29 mm flange, not the hex
 MIN_VALID_NUT_OPEN_GAP_MM = 42.0  # the gripper must clear the 29 mm flange before the J6 rewind
 REAL_PRE_GRASP_GAP_MM = 50.0
@@ -133,9 +136,15 @@ class ScrewNutTwinReport:
 
 def make_screw_nut_collision_checker(
     calibration: KinematicsCalibration | None = None,
+    *,
+    scene_path: str | Path | None = None,
+    handeye: dict[str, Any] | None = None,
 ) -> CollisionChecker:
     """Collision checker for the screw_nut scene (the nut and the screw are ignored)."""
-    return make_collision_checker(task.SCENE, calibration, ignore_bodies=task.ALL_TASK_BODIES)
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
+    return make_collision_checker(
+        active_scene, calibration, ignore_bodies=task.ALL_TASK_BODIES, handeye=handeye
+    )
 
 
 def solve_camera_lookdown_q(
@@ -145,13 +154,15 @@ def solve_camera_lookdown_q(
     q_seed: np.ndarray,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
 ) -> np.ndarray:
     """Joints that put the wrist camera directly above ``target_xy_m``, looking down."""
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     return _solve_camera_lookdown_q(
         target_xy_m,
         z_cam_m=z_cam_m,
         q_seed=q_seed,
-        scene_path=task.SCENE,
+        scene_path=active_scene,
         calibration=calibration,
         handeye_yaml=handeye_yaml,
         ignore_bodies=task.ALL_TASK_BODIES,
@@ -305,11 +316,12 @@ def _checked_camera_stream(
     calibration: KinematicsCalibration | None,
     handeye_path: str | Path,
     table_z_m: float = 0.0,
+    scene_path: str | Path | None = None,
 ) -> np.ndarray:
     """Validate a camera-lookdown move for limits, collisions, table clearance, and step size."""
     handeye = load_handeye_calibration(handeye_path)
     x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    checker = make_screw_nut_collision_checker(calibration)
+    checker = make_screw_nut_collision_checker(calibration, scene_path=scene_path, handeye=handeye)
     stream = interpolate_waypoint_chain(q_start, [q_target], soft_landing=True)
     _, _, _, failures = _validate_joint_stream(checker, stream, x_flange_cam, table_z_m=table_z_m)
     if failures:
@@ -326,26 +338,35 @@ def run_digital_twin_preflight(
     q_return: np.ndarray | None = None,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
     headless: bool = False,
 ) -> ScrewNutTwinReport:
     """Run the full task in the calibrated MuJoCo twin and check the resulting joint stream."""
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     handeye = load_handeye_calibration(handeye_yaml)
     x_flange_cam = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
-    checker = make_screw_nut_collision_checker(calibration)
+    checker = make_screw_nut_collision_checker(
+        calibration, scene_path=active_scene, handeye=handeye
+    )
 
     q_start = np.asarray(q_init, dtype=np.float64).reshape(6).copy()
     recorded_wps = task.ScrewNutWaypoints()
     failures: list[str] = []
     min_cam_z_m = float("inf")
     metrics: dict[str, Any] = {}
-    table_z_ref = float(nut_pose.table_z_m)
+    table_z_ref = max(float(nut_pose.table_z_m), float(screw_pose.table_z_m))
 
     init_nut = task.InitialNutPose(
-        xy_m=nut_pose.xy_m, yaw_deg=nut_pose.yaw_deg, table_z_m=table_z_ref
+        xy_m=nut_pose.xy_m, yaw_deg=nut_pose.yaw_deg, table_z_m=float(nut_pose.table_z_m)
     )
     screw_xy = np.asarray(screw_pose.xy_m, dtype=np.float64).reshape(2)
 
-    with task.ScrewNutRobot(viewer=not headless, calibration=calibration) as sim_robot:
+    with task.ScrewNutRobot(
+        viewer=not headless, calibration=calibration, scene=active_scene
+    ) as sim_robot:
+        apply_handeye_mount_to_model(
+            sim_robot.model, sim_robot.data, handeye, extra_data=sim_robot.eval_data
+        )
         orig_step = sim_robot._step
 
         def monitored_step() -> None:
@@ -360,6 +381,7 @@ def run_digital_twin_preflight(
                 sim_robot,
                 nut_pose=init_nut,
                 screw_xy=screw_xy,
+                screw_table_z_m=float(screw_pose.table_z_m),
                 thread_turns=thread_turns,
                 q_init=q_start,
                 recorded_waypoints=recorded_wps,
@@ -413,6 +435,7 @@ def replan_from_refined(
     q_return: np.ndarray | None = None,
     calibration: KinematicsCalibration | None = None,
     handeye_yaml: str | Path = DEFAULT_HANDEYE_YAML,
+    scene_path: str | Path | None = None,
 ) -> ScrewNutTwinReport:
     """Re-run the (headless) twin from ``q_start`` with the look-down refined poses."""
     report = run_digital_twin_preflight(
@@ -423,6 +446,7 @@ def replan_from_refined(
         q_return=q_return,
         calibration=calibration,
         handeye_yaml=handeye_yaml,
+        scene_path=scene_path,
         headless=True,
     )
     if not report.ok:
@@ -440,6 +464,7 @@ def run_sim2real_pipeline(
     calibration_path: str | Path = DEFAULT_CALIBRATION_YAML,
     handeye_path: str | Path | None = None,
     camera_type: str = "realsense",
+    camera_model: str = "auto",
     camera_serial: str = "",
     nut_pose_override: tuple[float, float, float] | None = None,
     screw_xy_override: tuple[float, float] | None = None,
@@ -456,7 +481,14 @@ def run_sim2real_pipeline(
         raise ValueError(f"Unsupported hardware mode: {mode!r}")
     enforce_single_cycle(cycles, mode)
 
-    handeye_path, camera_context = camera_run_context(camera_type, handeye_path)
+    active_scene = resolve_task_scene(
+        task.SCENE, camera_type=camera_type, camera_model=camera_model
+    )
+    handeye_path, camera_context = camera_run_context(
+        camera_type, handeye_path, camera_model=camera_model
+    )
+    camera_context["camera"]["scene_xml"] = str(active_scene)
+    handeye_data = load_handeye_calibration(handeye_path)
     result_payload: dict[str, Any] = {
         "mode": mode,
         "ok": False,
@@ -471,7 +503,7 @@ def run_sim2real_pipeline(
             ip,
             robot="xarm6",
             gripper="gripper_g2",
-            model_path=task.SCENE,
+            model_path=active_scene,
             calibration=calib,
             read_only=True,
         ) as robot,
@@ -530,6 +562,7 @@ def run_sim2real_pipeline(
                         q_seed=q_obs,
                         calibration=calib,
                         handeye_yaml=handeye_path,
+                        scene_path=active_scene,
                     )
                     lift_stream = _checked_camera_stream(
                         q_obs,
@@ -537,6 +570,7 @@ def run_sim2real_pipeline(
                         calibration=calib,
                         handeye_path=handeye_path,
                         table_z_m=0.0,
+                        scene_path=active_scene,
                     )
                     lift_prog_hash = stream_sha256(lift_stream)
                     lift_cfg_hash = config_sha256(
@@ -615,6 +649,7 @@ def run_sim2real_pipeline(
                 q_return=q_obs,
                 calibration=calib,
                 handeye_yaml=handeye_path,
+                scene_path=active_scene,
                 headless=headless,
             )
             result_payload["digital_twin"] = twin_report.as_dict()
@@ -667,7 +702,9 @@ def run_sim2real_pipeline(
                 return result_payload
 
             # 3. Controller simulation (sdk-sim): the arm does not move.
-            checker = make_screw_nut_collision_checker(calib)
+            checker = make_screw_nut_collision_checker(
+                calib, scene_path=active_scene, handeye=handeye_data
+            )
             if mode == "sdk-sim":
                 print(
                     "[sdk-sim] replaying the stream in controller simulation mode ...", flush=True
@@ -723,6 +760,7 @@ def run_sim2real_pipeline(
                 save_vis_path=save_vis_path,
                 save_after_vis_path=save_after_vis_path,
                 report_path=report_path,
+                scene_path=active_scene,
             )
         except Exception:
             if lifted_to_overview and not handed_off_to_real:
@@ -733,6 +771,7 @@ def run_sim2real_pipeline(
                         calibration=calib,
                         handeye_path=handeye_path,
                         table_z_m=0.0,
+                        scene_path=active_scene,
                     )
                     stream_waypoints_on_real(robot, [q_obs], soft_landing=True)
                 except Exception:  # noqa: BLE001 - preserve the primary failure
@@ -794,7 +833,9 @@ def _execute_real(
     save_vis_path: str | Path | None,
     save_after_vis_path: str | Path | None,
     report_path: str | Path | None,
+    scene_path: str | Path | None = None,
 ) -> dict[str, Any]:
+    active_scene = task.SCENE if scene_path is None else Path(scene_path)
     exec_log_path = DEFAULT_EXEC_LOG_PATH
     exec_log_path.parent.mkdir(parents=True, exist_ok=True)
     exec_log_path.write_text("", encoding="utf-8")
@@ -861,6 +902,7 @@ def _execute_real(
                 q_seed=q_cur,
                 calibration=calib,
                 handeye_yaml=handeye_path,
+                scene_path=active_scene,
             )
             _checked_camera_stream(
                 q_cur,
@@ -868,6 +910,7 @@ def _execute_real(
                 calibration=calib,
                 handeye_path=handeye_path,
                 table_z_m=nut_est.table_z_m,
+                scene_path=active_scene,
             )
             log(
                 f"  [1/6] look-down measurement of the nut (camera z={cam_hover_z_m * 1000:.0f} mm)"
@@ -906,6 +949,7 @@ def _execute_real(
                 q_seed=q_cur,
                 calibration=calib,
                 handeye_yaml=handeye_path,
+                scene_path=active_scene,
             )
             _checked_camera_stream(
                 q_cur,
@@ -913,6 +957,7 @@ def _execute_real(
                 calibration=calib,
                 handeye_path=handeye_path,
                 table_z_m=screw_est.table_z_m,
+                scene_path=active_scene,
             )
             log(
                 f"  [2/6] look-down measurement of the screw (camera z={cam_hover_z_m * 1000:.0f} mm)"
@@ -969,6 +1014,7 @@ def _execute_real(
                 q_return=q_obs,
                 calibration=calib,
                 handeye_yaml=handeye_path,
+                scene_path=active_scene,
             ).waypoints
         except Exception:
             try:
@@ -978,6 +1024,7 @@ def _execute_real(
                     calibration=calib,
                     handeye_path=handeye_path,
                     table_z_m=0.0,
+                    scene_path=active_scene,
                 )
                 stream_waypoints_on_real(robot, [q_obs], soft_landing=True)
             except Exception:  # noqa: BLE001 - preserve the primary failure
@@ -1037,7 +1084,6 @@ def _execute_real(
     rewind_queue = [list(wps) for wps in active_wps.rewind_waypoints]
     nominal_num_strokes = len(stroke_queue)
     min_tcp_z_m = table_z_m + task.THREAD_END_TCP_Z_M
-    max_tcp_z_m = real_pilot_min_tcp_z_m + 0.0040
     z_offset_m = REAL_INITIAL_PILOT_Z_OFFSET_M
     z_adapt_count = 0
     extra_strokes_used = 0
@@ -1052,10 +1098,18 @@ def _execute_real(
         waypoint_tcp_z(checker, template_rewind[-1]) if template_rewind else template_stroke_end_z
     )
 
-    def shift(wps: list[np.ndarray], dz_m: float) -> list[np.ndarray]:
-        return shift_waypoints_z(
-            checker, wps, dz_m, min_tcp_z_m=min_tcp_z_m, max_tcp_z_m=max_tcp_z_m
+    def shift(
+        wps: list[np.ndarray], dz_m: float, *, clamp_pilot_top: bool = False
+    ) -> list[np.ndarray]:
+        top_z = (
+            real_pilot_min_tcp_z_m
+            if clamp_pilot_top
+            else table_z_m
+            + task.CAPTURE_SCREW_TCP_Z_M
+            + max(z_offset_m, REAL_INITIAL_PILOT_Z_OFFSET_M)
+            + 0.0040
         )
+        return shift_waypoints_z(checker, wps, dz_m, min_tcp_z_m=min_tcp_z_m, max_tcp_z_m=top_z)
 
     def tcp_z_mm(q: np.ndarray) -> float:
         return (waypoint_tcp_z(checker, q) - table_z_m) * 1000.0
@@ -1070,7 +1124,11 @@ def _execute_real(
         base_stroke = stroke_queue[s_idx]
         q_before = robot.get_joint_positions()
         z_start_mm = tcp_z_mm(q_before)
-        stream_waypoints_on_real(robot, shift(base_stroke, z_offset_m), soft_landing=True)
+        stream_waypoints_on_real(
+            robot,
+            shift(base_stroke, z_offset_m, clamp_pilot_top=(s_idx == 0 and z_adapt_count == 0)),
+            soft_landing=True,
+        )
         q_after = robot.get_joint_positions()
         z_end_mm = tcp_z_mm(q_after)
         j6_start_deg = float(np.degrees(q_before[5]))
@@ -1189,8 +1247,24 @@ def _execute_real(
             f"(first {initial_regrip_gap:.1f} mm, Z offset +{z_offset_m * 1000.0:.1f} mm)"
         )
         if regrip_gap < MIN_VALID_NUT_GRASP_GAP_MM:
-            raise SafetyGateError(
-                f"Stroke {s_idx + 1}: regrip gap {regrip_gap:.1f} mm is too small (nut lost?)"
+            log(
+                f"    [abort] stroke {s_idx + 1}: regrip gap {regrip_gap:.1f} mm < "
+                f"{MIN_VALID_NUT_GRASP_GAP_MM:.1f} mm (nut lost or not engaged on screw); "
+                "opening and returning to start"
+            )
+            set_gap(REAL_PRE_GRASP_GAP_MM, REAL_OPEN_SPEED_PCT, REAL_OPEN_FORCE_PCT, 0.25)
+            q_cur_abort = robot.get_joint_positions()
+            q_up_abort = shift_waypoints_z(
+                checker, [q_cur_abort], 0.0, min_tcp_z_m=table_z_m + task.RETREAT_TCP_Z_M
+            )[0]
+            return _abort_to_start(
+                robot,
+                [q_up_abort, q_obs],
+                q_obs,
+                result_payload,
+                report_path,
+                aborted_lost_nut=True,
+                abort_reason=f"lost_nut_stroke_{s_idx + 1}",
             )
         s_idx += 1
 
@@ -1229,6 +1303,7 @@ def _execute_real(
             q_seed=q_cur,
             calibration=calib,
             handeye_yaml=handeye_path,
+            scene_path=active_scene,
         )
         _checked_camera_stream(
             q_cur,
@@ -1236,6 +1311,7 @@ def _execute_real(
             calibration=calib,
             handeye_path=handeye_path,
             table_z_m=screw_est.table_z_m,
+            scene_path=active_scene,
         )
         log("[verify] moving the camera above the screw to check the result")
         stream_waypoints_on_real(robot, [q_cam_after], soft_landing=True)
@@ -1275,6 +1351,7 @@ def _execute_real(
                     calibration=calib,
                     handeye_path=handeye_path,
                     table_z_m=screw_est.table_z_m,
+                    scene_path=active_scene,
                 )
                 stream_waypoints_on_real(robot, [q_obs], soft_landing=False)
             finally:

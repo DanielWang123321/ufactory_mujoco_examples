@@ -22,9 +22,9 @@ python -m examples.stack_cups --mode real --confirm-real      # hardware
 | `--target-xy X Y` | Stack position (m), default `task.target_xy`. In hardware modes, if no target is given, a free spot ≥ 110 mm away from all cups is chosen. |
 | `--cup-poses X1 Y1 YAW1 ...` | Cup bottom positions (m) and bottom→rim yaws. In hardware modes it replaces camera detection. |
 
-Shared options (`--mode`, `--headless`, `--ip`, `--calibration`, `--handeye`, `--camera-type`, `--camera-serial`, `--post-verify`, `--save-vis`, `--save-after-vis`, `--report`) and their defaults are in [`config.yaml`](config.yaml).
+Shared options (`--mode`, `--headless`, `--ip`, `--calibration`, `--handeye`, `--camera-type`, `--camera-model`, `--camera-serial`, `--post-verify`, `--save-vis`, `--save-after-vis`, `--report`) and their defaults are in [`config.yaml`](config.yaml).
 
-Default camera: D435/D435i, 1280×720@30. For Gemini 305 use `--camera-type orbbec` (1280×800@30). Empty `camera.handeye` selects the backend default; `--handeye` overrides it. Live captures supply color intrinsics to all detection and verification steps. See [camera setup](../../README.md#hardware-setup).
+Default camera: D435/D435i, 1280×720@30. For Gemini 305 use `--camera-type orbbec` (1280×800@30). The MuJoCo viewer renders the configured wrist camera and 3 mm UFACTORY camera stand from `ufactory_mujoco` (`camera.model: auto` follows `camera.type`, or set `d435`, `gemini_305`, `d405`, `zed_x_nano`, `camera_stand`, `none`). Empty `camera.handeye` selects the backend default; `--handeye` overrides it. Live captures supply color intrinsics to all detection and verification steps. See [camera setup](../../README.md#hardware-setup).
 
 ## How it works
 

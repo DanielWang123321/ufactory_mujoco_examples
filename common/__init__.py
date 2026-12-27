@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, UFACTORY Inc.
-"""Shared building blocks for the uf_mujoco_examples tasks.
+"""Shared building blocks for the ufactory_mujoco_examples tasks.
 
 Modules
 -------
@@ -11,6 +11,7 @@ Modules
 - ``motion``       : joint-space smoothing, soft landing, Cartesian IK segments, real-robot streaming.
 - ``camera``       : RealSense / Orbbec RGB-D capture (``pyrealsense2`` / ``pyorbbecsdk``), depth aligned to color.
 - ``camera_check`` : read-only RGB-D stream health check CLI.
+- ``camera_models``: camera & bracket MJCF resolution and hand-eye mount orientation sync.
 - ``vision``       : hand-eye calibration, Eye-in-Hand projection, camera look-down IK.
 - ``sim2real``     : collision checker factory, config hashing, JSON reports.
 - ``objects``      : physical object models and perception helpers shared by several examples.

@@ -8,6 +8,7 @@ robot:
 
 camera:
   type: realsense   # realsense: D435/D435i 1280x720@30; orbbec: Gemini 305 1280x800@30
+  model: auto       # auto (from type) | d435 | d435i | gemini_305 | d405 | zed_x_nano | camera_stand | none
   handeye: null      # null: select by type; explicit path overrides the default
   serial: ""        # SDK serial number; empty: first camera found
 

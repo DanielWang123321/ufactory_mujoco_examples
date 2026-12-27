@@ -11,11 +11,12 @@ import numpy as np
 import pytest
 import yaml
 from ufactory_mujoco.calibration import apply_calibration_to_model, load_kinematics_calibration
-from ufactory_mujoco.ik import solve_ik
+from ufactory_mujoco.kinematics import solve_ik
 from ufactory_mujoco.safety import SafetyGateError
-from ufactory_mujoco.task_geometry import GRIP_DOWN_QUAT
 
 from common.camera import CameraError
+from common.camera_models import resolve_task_scene
+from common.geometry import GRIP_DOWN_QUAT
 from common.motion import interpolate_waypoint_chain
 from common.paths import (
     DEFAULT_CALIBRATION_YAML,
@@ -428,7 +429,7 @@ def test_z_axis_closed_loop_adaptation_under_slip() -> None:
 def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_path) -> None:
     """Real mode lifts safely from low TCP Z (~150 mm) and retreats to q_obs if overview fails."""
     calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
-    model = mujoco.MjModel.from_xml_path(str(demo.SCENE))
+    model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(demo.SCENE)))
     data = mujoco.MjData(model)
     apply_calibration_to_model(model, calib, data)
     q_seed = np.array([0.0, -0.55, -0.45, 0.0, 1.00, 0.0], dtype=np.float64)
@@ -812,3 +813,162 @@ def test_real_initial_pilot_z_offset_avoids_screw_tip_jam_and_seats(monkeypatch,
     stroke_logs = payload["stroke_logs"]
     assert stroke_logs[0]["tcp_z_start_mm"] >= expected_pilot_z * 1000.0 - 0.5
     assert stroke_logs[-1]["tcp_z_end_mm"] <= demo.THREAD_END_TCP_Z_M * 1000.0 + 1.2
+
+
+def _run_fake_execute_real(
+    monkeypatch,
+    tmp_path,
+    *,
+    nut_est: perception.NutPoseEstimate,
+    screw_est: perception.ScrewPoseEstimate,
+    gap_fn,
+):
+    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    checker = sim2real.make_screw_nut_collision_checker(calib)
+    model = checker.model
+    data = mujoco.MjData(model)
+    q_full = data.qpos.copy()
+    q_full[:6] = np.array([0.0, -0.55, -0.45, 0.0, 1.00, 0.0], dtype=np.float64)
+    q_sol, ok = solve_ik(
+        model,
+        data,
+        "attachment_site",
+        np.array([0.30, 0.0, 0.30], dtype=np.float64),
+        GRIP_DOWN_QUAT,
+        q_init=q_full,
+    )
+    assert ok
+    q_obs = np.asarray(q_sol[:6], dtype=np.float64).copy()
+
+    twin = sim2real.run_digital_twin_preflight(
+        nut_est,
+        screw_est,
+        thread_turns=10.0,
+        q_init=q_obs,
+        calibration=calib,
+        handeye_yaml=SAMPLE_HANDEYE_YAML,
+        headless=True,
+    )
+
+    class FakeRobot:
+        def __init__(self):
+            self._arm = NS(connected=True)
+            self.model = model
+            self.data = mujoco.MjData(model)
+            self.serial_number = calib.serial_number
+            self.motion_unlocked = True
+            self.q_cur = q_obs.copy()
+            self.last_gap_m = 0.05
+
+        def get_joint_positions(self):
+            self.data.qpos[:6] = self.q_cur
+            mujoco.mj_forward(self.model, self.data)
+            return self.q_cur.copy()
+
+        def set_gripper_gap(self, gap_m, **_kwargs):
+            self.last_gap_m = float(gap_m)
+
+    robot = FakeRobot()
+    motions: list[list[np.ndarray]] = []
+    monkeypatch.setattr(sim2real, "read_real_gripper_gap_mm", gap_fn)
+
+    def fake_stream(r, wps, **_kwargs):
+        copied = [np.asarray(w, dtype=np.float64).copy() for w in wps]
+        motions.append(copied)
+        r.q_cur = copied[-1].copy()
+        return np.asarray(copied)
+
+    monkeypatch.setattr(sim2real, "stream_waypoints_on_real", fake_stream)
+    monkeypatch.setattr(sim2real, "DEFAULT_EXEC_LOG_PATH", tmp_path / "exec.log")
+
+    payload: dict[str, object] = {}
+    sim2real._execute_real(
+        robot,
+        calib=calib,
+        checker=checker,
+        twin_report=twin,
+        result_payload=payload,
+        nut_est=nut_est,
+        screw_est=screw_est,
+        use_lookdown=False,
+        q_obs=q_obs,
+        cam_stream=None,
+        camera_serial="",
+        camera_type="realsense",
+        camera_context={"camera": {"type": "realsense"}, "camera_frames": []},
+        thread_turns=10.0,
+        handeye_path=SAMPLE_HANDEYE_YAML,
+        confirm_real=True,
+        cycles=1,
+        cfg_hash="cfg",
+        prog_hash="prog",
+        post_verify=False,
+        save_vis_path=None,
+        save_after_vis_path=None,
+        report_path=tmp_path / "report.json",
+    )
+    return checker, q_obs, twin, motions, payload
+
+
+def test_split_nut_and_screw_table_z_aligns_stroke1_without_upward_jump(
+    monkeypatch, tmp_path
+) -> None:
+    """Separate nut/screw tabletop heights so stroke 1 never lifts above the pilot height."""
+    nut_est = perception.NutPoseEstimate(
+        xy_m=(0.4776, -0.1215),
+        yaw_deg=-2.02,
+        table_z_m=-0.00165,
+        height_mm=14.67,
+        outer_diam_mm=28.05,
+        point_count=1670,
+    )
+    screw_est = perception.ScrewPoseEstimate(
+        xy_m=(0.3561, -0.0106),
+        table_z_m=-0.00352,
+        height_mm=42.58,
+        point_count=1741,
+    )
+    checker, _q_obs, twin, motions, payload = _run_fake_execute_real(
+        monkeypatch,
+        tmp_path,
+        nut_est=nut_est,
+        screw_est=screw_est,
+        gap_fn=lambda r: 49.0 if r.last_gap_m >= 0.03 else 19.0,
+    )
+
+    assert twin.ok is True, twin.failures
+    assert abs(twin.metrics["nut_z_mm"] - 14.0) < 0.5
+    assert payload["ok"] is True
+
+    # motions[2] is stroke 1 ([5/6]); its Z above screw_table_z must never rise above pilot height.
+    pilot_top_z = demo.CAPTURE_SCREW_TCP_Z_M + sim2real.REAL_INITIAL_PILOT_Z_OFFSET_M
+    stroke1_z = [sim2real.waypoint_tcp_z(checker, q) - screw_est.table_z_m for q in motions[2]]
+    assert max(stroke1_z) <= pilot_top_z + 1e-4
+    assert stroke1_z[-1] <= 0.0485
+
+
+def test_execute_real_lost_nut_regrip_aborts_safely_to_start(monkeypatch, tmp_path) -> None:
+    """A regrip gap on the bare M12 shaft (< 17.5 mm) must open, lift, and abort cleanly."""
+    nut_est, screw_est = perception.pose_estimates_from_manual(
+        (0.3538, -0.0114), 0.0, (0.3560, -0.1028)
+    )
+    close_calls = 0
+
+    def fake_gap(r) -> float:
+        nonlocal close_calls
+        if r.last_gap_m >= 0.03:
+            return 49.0
+        close_calls += 1
+        return 20.0 if close_calls == 1 else 15.0
+
+    _checker, q_obs, twin, motions, payload = _run_fake_execute_real(
+        monkeypatch, tmp_path, nut_est=nut_est, screw_est=screw_est, gap_fn=fake_gap
+    )
+
+    assert twin.ok is True
+    assert len(payload["stroke_logs"]) == 1
+    assert payload["aborted"] is True
+    assert payload["aborted_lost_nut"] is True
+    assert payload["ok"] is False
+    assert payload["final_joint_error_rad"] < 1e-6
+    assert np.allclose(motions[-1][-1], q_obs, atol=1e-6)

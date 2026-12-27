@@ -1,4 +1,4 @@
-# uf_mujoco_examples
+# ufactory_mujoco_examples
 
 [English](README.md) | [中文](README_zh.md)
 
@@ -37,14 +37,14 @@ This repository uses robot models, IK, collision checking, and safety gates from
 ```bash
 mkdir workspace && cd workspace
 git clone https://github.com/DanielWang123321/ufactory_mujoco.git
-git clone https://github.com/DanielWang123321/uf_mujoco_examples.git
+git clone https://github.com/DanielWang123321/ufactory_mujoco_examples.git
 
-cd uf_mujoco_examples
+cd ufactory_mujoco_examples
 pip install -e ".[dev]"          # simulation + tests
 pip install -e ".[dev,real]"     # + xArm, RealSense, and Orbbec SDKs (camera imports are lazy)
 ```
 
-`ufactory_mujoco` does not need to be installed: the scenes include its models by relative path, and `common/paths.py` adds it to `sys.path`.
+`ufactory_mujoco` does not need to be installed: `common/paths.py` adds the sibling checkout to `sys.path`, and `common/camera_models.py` composes robot and wrist-camera scenes at runtime via `ufactory_mujoco.compose`.
 
 ## Usage
 
@@ -64,7 +64,7 @@ python -m examples.pick_cup --mode real --confirm-real
 
 Option priority: command line > `examples/<task>/config.yaml` > built-in defaults. `--report <file>.json` saves a run report.
 
-`camera.type` / `--camera-type` defaults to `realsense` (D435/D435i, 1280×720@30). Use `--camera-type orbbec` for Gemini 305 (1280×800@30). `--camera-serial` selects the serial returned by that camera's SDK. An empty `camera.handeye` selects the default for the backend; an explicit YAML path or `--handeye` overrides it.
+`camera.type` / `--camera-type` defaults to `realsense` (D435/D435i, 1280×720@30). Use `--camera-type orbbec` for Gemini 305 (1280×800@30). In visual simulation and digital-twin checks, `camera.model` / `--camera-model` (default `auto`, resolved from `camera.type`, or explicit `d435`, `gemini_305`, `d405`, `zed_x_nano`, `camera_stand`, `none`) selects the wrist camera and 3 mm UFACTORY camera stand MJCF model from `ufactory_mujoco`. `--camera-serial` selects the serial returned by that camera's SDK. An empty `camera.handeye` selects the default for the backend; an explicit YAML path or `--handeye` overrides it.
 
 ```bash
 python -m common.camera_check --duration 30                    # read-only RGB-D check
@@ -78,7 +78,7 @@ For acceptance, run single cup, two cups (`--num-cups 2`), three cups (`--num-cu
 ## Hardware setup
 
 1. **Calibration files** in [`calibration/`](calibration/README.md):
-   - `xarm6_kinematics.yaml`: kinematic calibration read from your xArm controller with `ufactory_mujoco/scripts/gen_kinematics_params.py`;
+   - `xarm6_kinematics.yaml`: kinematic calibration read from your xArm controller with `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/`;
    - D435: [`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml), 20-pose Bundle Adjustment flange-to-color-optical extrinsics for the local D435i mounting (verified at startup with Gripper G2 SDK `tcp_offset = [0, 0, 172, 0, 0, 0]`); see [calibration notes](calibration/README.md) before changing the bracket.
    - Gemini: `eye_in_hand.yaml` (format: [`eye_in_hand.example.yaml`](calibration/eye_in_hand.example.yaml)).
 2. **Robot IP**: `robot.ip` in `config.yaml` or `--ip` (default `192.168.1.60`).
@@ -95,7 +95,7 @@ For acceptance, run single cup, two cups (`--num-cups 2`), three cups (`--num-cu
 ## Repository layout
 
 ```text
-uf_mujoco_examples/
+ufactory_mujoco_examples/
 ├── common/                 # shared code (no task-specific logic)
 │   ├── paths.py            # repository paths, default IP and calibration files
 │   ├── cli.py              # shared CLI options and config.yaml loading
@@ -104,6 +104,7 @@ uf_mujoco_examples/
 │   ├── motion.py           # joint-stream smoothing, soft landing, real-robot streaming
 │   ├── camera.py           # RealSense / Orbbec RGB-D capture
 │   ├── camera_check.py     # read-only RGB-D stream and depth health check
+│   ├── camera_models.py    # camera & bracket MJCF resolution from ufactory_mujoco
 │   ├── vision.py           # hand-eye calibration, projection, camera look-down IK
 │   ├── sim2real.py         # collision checker, config hash, JSON report
 │   └── objects/            # shared object models and perception helpers (paper cup)
@@ -114,7 +115,7 @@ uf_mujoco_examples/
 │   ├── sim2real.py         # digital-twin preflight, sdk-sim, real execution
 │   ├── scene.xml, config.yaml, assets/ (symlinks)
 │   └── test_<task>.py
-├── assets/                 # meshes and generators (paper cup, screw/nut, Gripper G2)
+├── assets/                 # meshes and generators (paper cup, screw/nut, camera bracket/camera symlinks)
 ├── calibration/            # hand-eye defaults/examples and local robot calibration
 └── tests/                  # cross-task camera, perception, and digital-twin tests
 ```

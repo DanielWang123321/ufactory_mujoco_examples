@@ -513,3 +513,23 @@ def test_d435_post_thread_hex_glare_dropout_recovers_from_bottom_flange(tmp_path
     )
     assert not bare_ver.ok
     assert bare_ver.nut_ring_points < 40
+
+
+def test_d435_chrome_screw_one_sided_depth_dropout_recovers_tip_center(tmp_path):
+    """One-sided stereo-IR glare dropout on a chrome screw tip must still recover true XY."""
+    scene = Scene(tmp_path, z=0.33)
+    screw_xy = (0.412, -0.038)
+    scene.disk(screw_xy, 0.014, 0.010, color=(165, 170, 176))
+    scene.disk(screw_xy, 0.045, 0.006, color=(215, 220, 225))
+
+    # Drop out the right half of valid depth on the 45 mm screw tip (specular IR glare).
+    bx_t, by_t = scene.plane_xy(0.045)
+    r_t = np.hypot(bx_t - screw_xy[0], by_t - screw_xy[1])
+    tip_drop = (r_t <= 0.006) & (bx_t > screw_xy[0] - 0.0005)
+    scene.depth[tip_drop] = 0.0
+
+    found, _ = screw.detect_screw_near(
+        scene.color, scene.depth, scene.flange, screw_xy, **scene.kwargs
+    )
+    assert found is not None
+    assert np.allclose(found.xy_m, screw_xy, atol=0.0018)

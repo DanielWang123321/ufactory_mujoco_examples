@@ -7,6 +7,9 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
+# Tool-down quaternion (wxyz): aligns tool +Z with world -Z (180 deg rotation about X).
+GRIP_DOWN_QUAT = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float64)
+
 
 def angle_deg(a: np.ndarray, b: np.ndarray) -> float:
     """Angle in degrees between two unit vectors."""

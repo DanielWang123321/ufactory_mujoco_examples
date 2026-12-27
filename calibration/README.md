@@ -9,7 +9,7 @@ Paths can be changed in `examples/<task>/config.yaml` or with
 
 | File | Content | How to get it |
 | :--- | :--- | :--- |
-| `xarm6_kinematics.yaml` | Kinematic calibration of your xArm 6, bound to its serial number | `python ../ufactory_mujoco/scripts/gen_kinematics_params.py <robot_ip> <suffix> calibration/`, then rename the output to `xarm6_kinematics.yaml` |
+| `xarm6_kinematics.yaml` | Kinematic calibration of your xArm 6, bound to its serial number | `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/`, then rename the output to `xarm6_kinematics.yaml` |
 | `eye_in_hand.yaml` | Camera intrinsics and the camera pose in the flange frame | Any eye-in-hand calibration tool; write the result in the format of [`eye_in_hand.example.yaml`](eye_in_hand.example.yaml) |
 
 `sdk-sim` and `real` refuse to run if the serial number in `xarm6_kinematics.yaml` does not match

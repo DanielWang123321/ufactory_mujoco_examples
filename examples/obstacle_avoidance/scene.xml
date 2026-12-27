@@ -1,5 +1,5 @@
 <mujoco model="xarm6 pick and carry around a pillar">
-  <include file="../../../ufactory_mujoco/models/xarm6_with_gripper/xarm6_with_gripper.xml" />
+  <!-- Robot & wrist camera MJCF injected at runtime by common.camera_models.resolve_task_scene. -->
   <option timestep="0.001" />
   <statistic center="0.25 0 0.4" extent="1.4" />
   <visual>

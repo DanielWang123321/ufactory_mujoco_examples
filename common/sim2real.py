@@ -20,9 +20,14 @@ from ufactory_mujoco.calibration import (
     read_tcp_offset,
     tcp_mm_rpy_to_flange_m_quat,
 )
-from ufactory_mujoco.collision import CollisionChecker
+from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import SafetyGateError
 
+from common.camera_models import (
+    apply_handeye_mount_to_model,
+    ensure_scene_resolved,
+    resolve_camera_model,
+)
 from common.paths import default_handeye_path, resolve_repo_path
 
 FLANGE_BODY = "link6"
@@ -44,11 +49,14 @@ def pipeline_error_report(
 def camera_run_context(
     camera_type: str,
     handeye_path: str | Path | None,
+    *,
+    camera_model: str = "auto",
 ) -> tuple[Path, dict[str, Any]]:
     """Resolve the camera-specific calibration and capture its exact file hash for reports."""
     path = resolve_repo_path(handeye_path or default_handeye_path(camera_type)).resolve()
+    resolved_model = resolve_camera_model(camera_type, camera_model)
     return path, {
-        "camera": {"type": camera_type},
+        "camera": {"type": camera_type, "model": resolved_model},
         "camera_frames": [],
         "handeye_path": str(path),
         "handeye_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -97,10 +105,11 @@ def make_collision_checker(
     calibration: KinematicsCalibration | None = None,
     *,
     ignore_bodies: tuple[str, ...] = (),
+    handeye: dict[str, Any] | None = None,
 ) -> CollisionChecker:
     """Checker for arm self-collision and arm/gripper-vs-table, ignoring the task objects."""
     checker = CollisionChecker(
-        scene_path,
+        ensure_scene_resolved(scene_path),
         safety_margin=0.0,
         query_margin=0.01,
         ignore_pairs=[("world", "link_base"), ("world", "link1")],
@@ -108,6 +117,8 @@ def make_collision_checker(
     )
     if calibration is not None:
         apply_calibration_to_model(checker.model, calibration, checker.data)
+    if handeye is not None:
+        apply_handeye_mount_to_model(checker.model, checker.data, handeye)
     return checker
 
 

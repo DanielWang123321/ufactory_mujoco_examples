@@ -11,7 +11,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from ufactory_mujoco.grippers import bodies_in_contact
-from ufactory_mujoco.ik import solve_ik_trajectory
+from ufactory_mujoco.kinematics import solve_ik_trajectory
 
 from .planning import (
     GRIPPER_QPOS,

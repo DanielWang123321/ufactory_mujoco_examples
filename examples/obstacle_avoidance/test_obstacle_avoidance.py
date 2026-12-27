@@ -11,8 +11,9 @@ import numpy as np
 import pytest
 import yaml
 from scipy.spatial.transform import Rotation
-from ufactory_mujoco.path_planning import PlanningError
+from ufactory_mujoco.planning import PlanningError
 
+from common.camera_models import resolve_task_scene
 from common.sim import TaskError
 from examples.obstacle_avoidance import manipulation as m
 from examples.obstacle_avoidance import obstacle_avoidance as demo
@@ -87,7 +88,7 @@ def independent_minima(contacts, *, carried):
 
 
 def independent_check(path, carried):
-    model = mujoco.MjModel.from_xml_path(str(p.SCENE))
+    model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(p.SCENE)))
     model.geom_margin[(model.geom_contype != 0) | (model.geom_conaffinity != 0)] = 0.05
     data = mujoco.MjData(model)
     adr = int(model.jnt_qposadr[model.joint("payload_joint").id])
@@ -129,7 +130,7 @@ def physical_reports(tmp_path_factory):
 
 
 def test_only_pillar_is_grounded_and_payload_has_free_dynamics():
-    model = mujoco.MjModel.from_xml_path(str(p.SCENE))
+    model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(p.SCENE)))
     pillar = model.body("pillar")
     assert pillar.pos == pytest.approx([0.35, 0, 0.225])
     assert model.geom("pillar_geom").size[:2] == pytest.approx([0.045, 0.225])
@@ -177,7 +178,7 @@ def test_baseline_collides_while_endpoints_are_safe(plans, loaded_start):
 
 
 def test_pillar_mount_exclusion_and_arm_self_collision():
-    spec = mujoco.MjSpec.from_file(str(p.SCENE))
+    spec = mujoco.MjSpec.from_file(str(resolve_task_scene(p.SCENE)))
     spec.body("pillar").pos = [0, 0, 0.18]
     checker = p.SceneChecker(spec)
     assert checker.in_collision(checker.home[:6])
@@ -301,7 +302,7 @@ def test_loaded_plan_is_reproducible(plans, loaded_start):
 
 def test_retained_goal_ik_solutions_pass_independent_fk(plans):
     plan, report = plans()
-    model = mujoco.MjModel.from_xml_path(str(p.SCENE))
+    model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(p.SCENE)))
     data = mujoco.MjData(model)
     target_pos, target_quat = p.pose_to_target(p.GOAL_POSE)
     target_rotation = Rotation.from_quat(target_quat[[1, 2, 3, 0]])
@@ -405,7 +406,7 @@ def test_search_exhaustion_and_pair_budget(monkeypatch, plans):
 
 def test_unobstructed_and_identical_endpoints(loaded_start):
     qpos, carried, _ = loaded_start
-    spec = mujoco.MjSpec.from_file(str(p.SCENE))
+    spec = mujoco.MjSpec.from_file(str(resolve_task_scene(p.SCENE)))
     spec.geom("pillar_geom").contype = spec.geom("pillar_geom").conaffinity = 0
     checker = p.SceneChecker(spec, carried=carried)
     report = {}

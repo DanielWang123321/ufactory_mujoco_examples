@@ -19,6 +19,13 @@ from scipy.spatial.transform import Rotation
 from ufactory_mujoco.grippers import measured_g2_pad_gap_mm
 from ufactory_mujoco.viewer import PassiveViewer
 
+from common.camera import CAMERA_TYPES
+from common.camera_models import (
+    CAMERA_MODEL_CHOICES,
+    ensure_scene_resolved,
+    resolve_camera_model,
+    resolve_task_scene,
+)
 from common.paths import REPO_ROOT, resolve_repo_path
 from common.sim import TaskSimRobot, configure_finger_contact_priority
 
@@ -44,14 +51,15 @@ DEFAULT_REPORT = "build/obstacle_avoidance/sim_report.json"
 
 class ObstacleRobot(TaskSimRobot):
     def __init__(self, *, viewer: bool, scene=SCENE):
-        self.scene_path = scene
+        resolved_scene = ensure_scene_resolved(scene)
+        self.scene_path = resolved_scene
         self.runtime_checker: SceneChecker | None = None
         self.options = Options()
         self.report: dict[str, Any] = {}
         self.payload_monitor = None
         self.gripper_expected = "open"
         self.viewer_requested = viewer
-        super().__init__(scene, viewer=False)
+        super().__init__(resolved_scene, viewer=False)
 
     def _configure_model(self) -> None:
         configure_finger_contact_priority(self.model)
@@ -100,7 +108,7 @@ class ObstacleRobot(TaskSimRobot):
         if checker.last_gripper_distance < GRIPPER_MECHANISM_CLEARANCE_M:
             raise MotionError("execution", "G2 internal mechanism clearance is too small")
         if self.payload_monitor is not None:
-            self.payload_monitor.observe(checker.model, checker.data, self.options.timestep_s)
+            self.payload_monitor.observe(self.model, self.data, self.options.timestep_s)
             if report.get("stage") in ("execution", "settling"):
                 report["carry_actual_min_clearance_m"] = min(
                     report.get("carry_actual_min_clearance_m", distance), distance
@@ -246,7 +254,11 @@ def run_task(robot: ObstacleRobot, options: Options, report: dict) -> None:
         planning_started = time.perf_counter()
         try:
             plan = plan_motion(
-                options, report, checker=checker, q_start=robot.get_joint_positions()
+                options,
+                report,
+                scene=robot.scene_path,
+                checker=checker,
+                q_start=robot.get_joint_positions(),
             )
         finally:
             report.setdefault("planning_time_s", time.perf_counter() - planning_started)
@@ -291,6 +303,19 @@ def build_parser() -> argparse.ArgumentParser:
             metavar=("X_MM", "Y_MM", "Z_MM", "ROLL_DEG", "PITCH_DEG", "YAW_DEG"),
         )
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--camera-type",
+        choices=CAMERA_TYPES,
+        default=None,
+        help="RGB-D camera family used to resolve default wrist model (default: realsense)",
+    )
+    parser.add_argument(
+        "--camera-model",
+        choices=CAMERA_MODEL_CHOICES,
+        default=None,
+        help="Wrist camera & bracket MuJoCo model "
+        "(auto, d435, d435i, gemini_305, d405, zed_x_nano, camera_stand, none)",
+    )
     parser.add_argument("--report", default=None, help="JSON report path")
     return parser
 
@@ -317,6 +342,18 @@ def _load_options(args, report: dict) -> tuple[Options, bool, str]:
         if not isinstance(values, dict):
             raise ValueError(f"{section} must be a YAML mapping")
         raw.update(values)
+    cam_cfg = cfg.get("camera", {})
+    if not isinstance(cam_cfg, dict):
+        raise ValueError("camera must be a YAML mapping")
+    unknown_cam = set(cam_cfg) - {"type", "model"}
+    if unknown_cam:
+        raise ValueError(f"unknown camera configuration keys: {', '.join(sorted(unknown_cam))}")
+    raw["camera_type"] = (
+        args.camera_type if args.camera_type is not None else cam_cfg.get("type", "realsense")
+    )
+    raw["camera_model"] = (
+        args.camera_model if args.camera_model is not None else cam_cfg.get("model", "auto")
+    )
     raw["seed"] = cfg.get("seed", 0)
     for key in ("start_pose", "goal_pose", "seed"):
         value = getattr(args, key)
@@ -364,10 +401,19 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
     try:
         options, headless, report_path = _load_options(args, report)
+        resolved_cam = resolve_camera_model(options.camera_type, options.camera_model)
+        scene_path = resolve_task_scene(
+            SCENE, camera_type=options.camera_type, camera_model=options.camera_model
+        )
+        report["camera"] = {
+            "type": options.camera_type,
+            "model": resolved_cam,
+            "scene_xml": str(scene_path),
+        }
         # Check the destination before planning or opening a viewer.
         _write_report(report_path, report)
         report["stage"] = "execution" if headless else "viewer"
-        with ObstacleRobot(viewer=not headless) as robot:
+        with ObstacleRobot(viewer=not headless, scene=scene_path) as robot:
             run_task(robot, options, report)
         report.update(success=True, stage="complete")
     except Exception as exc:  # CLI preserves partial metrics for every runtime failure.
