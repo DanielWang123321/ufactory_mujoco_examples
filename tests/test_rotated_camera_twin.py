@@ -11,7 +11,7 @@ from examples.pick_cup import perception, sim2real
 
 
 @pytest.mark.parametrize("near", [False, True])
-def test_rotated_camera_pick_preflight_preserves_clearance_and_release(near):
+def test_rotated_camera_pick_twin_check_preserves_clearance_and_release(near):
     path = DEFAULT_HANDEYE_YAML.with_name("eye_in_hand.d435.yaw180.example.yaml")
     calibration = sim2real.load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
     pose = perception.pose_estimate_from_manual(0.284, 0.013, 72.6)
@@ -31,7 +31,7 @@ def test_rotated_camera_pick_preflight_preserves_clearance_and_release(near):
         sim2real._checked_hover_stream(
             q_obs, q_start, calibration=calibration, handeye_path=path, table_z_m=0.0
         )
-    report = sim2real.run_digital_twin_preflight(
+    report = sim2real.run_digital_twin_check(
         pose,
         np.array([0.38, -0.18]),
         q_init=q_start,

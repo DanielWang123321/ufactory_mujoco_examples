@@ -39,7 +39,7 @@ During the grasp the task aborts if bilateral finger contact is lost for > 0.10 
 
 1. Read the joint state and capture one RGB-D frame. The cup is segmented (white pixels + depth above the table); its axis comes from PCA and the bottom/rim ends from width and height.
 2. Run the task in the calibrated digital twin and record the joint waypoints. Every sample of the resulting 50 Hz stream is checked for joint limits, collisions, wrist-camera height ≥ 95 mm above the table, and joint step ≤ 0.15 rad.
-3. `sdk-sim` replays the stream in the controller's simulation mode. Before a camera-guided real grasp, move the camera above the cup (`360 mm` for D435, `280 mm` for Gemini), re-measure its pose, and rerun the complete calibrated twin. A missing cup or failed refined preflight returns to the observation pose; invalid gripper readings or gaps below 30 mm abort before lifting. Execute with a 58 mm grasp gap, 10 % speed, 5 % force.
+3. `sdk-sim` replays the stream in the controller's simulation mode. Before a camera-guided real grasp, move the camera above the cup (`360 mm` for D435, `280 mm` for Gemini), re-measure its pose, and rerun the complete calibrated twin. A missing cup or failed refined digital-twin check returns to the observation pose; invalid gripper readings or gaps below 30 mm abort before lifting. Execute with a 58 mm grasp gap, 10 % speed, 5 % force.
 4. After returning to the observation pose, a second frame verifies the result (≥ 1200 cup pixels, XY error ≤ 45 mm, rim height ≥ 45 mm).
 
 ## Files
@@ -48,6 +48,6 @@ During the grasp the task aborts if bilateral finger contact is lost for > 0.10 
 | :--- | :--- |
 | `pick_cup.py` | `CupRobot`, `run_pick_cup`, CLI |
 | `perception.py` | `detect_sideways_cup`, shared `detect_single_cup_near`, `verify_upright_cup`, overlays |
-| `sim2real.py` | digital-twin preflight, sdk-sim, real execution |
+| `sim2real.py` | digital-twin check, sdk-sim, real execution |
 | `scene.xml` | xArm 6 + G2, table, paper cup |
 | `test_pick_cup.py` | `pytest examples/pick_cup` |

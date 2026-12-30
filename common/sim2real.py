@@ -21,7 +21,7 @@ from ufactory_mujoco.calibration import (
     tcp_mm_rpy_to_flange_m_quat,
 )
 from ufactory_mujoco.planning import CollisionChecker
-from ufactory_mujoco.safety import SafetyGateError
+from ufactory_mujoco.safety import SafetyError
 
 from common.camera_models import (
     apply_handeye_mount_to_model,
@@ -35,14 +35,14 @@ FLANGE_BODY = "link6"
 
 @contextmanager
 def pipeline_error_report(
-    report_path: str | Path | None, payload: dict[str, Any]
+    report_path: str | Path | None, report_data: dict[str, Any]
 ) -> Iterator[None]:
-    """Preserve calibration/capture evidence when detection or execution fails."""
+    """Preserve calibration/capture diagnostics when detection or execution fails."""
     try:
         yield
     except Exception as exc:
-        payload.update(ok=False, success=False, error=str(exc))
-        write_json_report(report_path, payload)
+        report_data.update(ok=False, success=False, error=str(exc))
+        write_json_report(report_path, report_data)
         raise
 
 
@@ -144,7 +144,7 @@ def verify_controller_tcp_offset_and_fk(
     try:
         tcp_offset = np.asarray(read_tcp_offset(robot._arm), dtype=np.float64).reshape(6)
     except Exception as exc:
-        raise SafetyGateError(f"Failed to read controller tcp_offset via SDK: {exc}") from exc
+        raise SafetyError(f"Failed to read controller tcp_offset via SDK: {exc}") from exc
 
     x_mm, y_mm, z_mm = float(tcp_offset[0]), float(tcp_offset[1]), float(tcp_offset[2])
     rpy_rad = tcp_offset[3:6]
@@ -154,7 +154,7 @@ def verify_controller_tcp_offset_and_fk(
         or not (z_bounds_mm[0] <= z_mm <= z_bounds_mm[1])
         or float(np.max(np.abs(rpy_rad))) > rpy_tol_rad
     ):
-        raise SafetyGateError(
+        raise SafetyError(
             f"Controller tcp_offset {tcp_offset.tolist()} (mm, rad) does not match Gripper G2 "
             f"(expected |x|,|y|<={xy_tol_mm:.1f} mm, z in [{z_bounds_mm[0]:.1f}, "
             f"{z_bounds_mm[1]:.1f}] mm, |rpy|<={rpy_tol_rad:.3f} rad)"
@@ -165,7 +165,7 @@ def verify_controller_tcp_offset_and_fk(
         q_current.tolist(), input_is_radian=True, return_is_radian=True
     )
     if int(code_fk) != 0 or sdk_pose_raw is None:
-        raise SafetyGateError(f"Controller get_forward_kinematics failed with SDK code {code_fk}")
+        raise SafetyError(f"Controller get_forward_kinematics failed with SDK code {code_fk}")
     sdk_tcp = np.asarray(sdk_pose_raw[:6], dtype=np.float64)
     sdk_flange_pos_m, sdk_flange_quat = tcp_mm_rpy_to_flange_m_quat(sdk_tcp, tcp_offset)
 
@@ -181,7 +181,7 @@ def verify_controller_tcp_offset_and_fk(
     rot_err_deg = float(np.rad2deg(2.0 * np.arccos(dot)))
 
     if pos_err_mm > fk_pos_tol_mm or rot_err_deg > fk_rot_tol_deg:
-        raise SafetyGateError(
+        raise SafetyError(
             f"Controller FK minus tcp_offset disagrees with calibrated MuJoCo link6: "
             f"pos_err={pos_err_mm:.3f} mm (tol {fk_pos_tol_mm:.1f} mm), "
             f"rot_err={rot_err_deg:.4f} deg (tol {fk_rot_tol_deg:.2f} deg)"
@@ -207,15 +207,10 @@ def verify_controller_tcp_offset_and_fk(
     }
 
 
-def config_sha256(payload: dict[str, Any]) -> str:
-    """Stable SHA-256 of a JSON-serializable task configuration (used by the safety gates)."""
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def write_json_report(report_path: str | Path | None, payload: dict[str, Any]) -> None:
-    """Write ``payload`` as pretty JSON; no-op when ``report_path`` is empty."""
+def write_json_report(report_path: str | Path | None, report_data: dict[str, Any]) -> None:
+    """Write ``report_data`` as pretty JSON; no-op when ``report_path`` is empty."""
     if not report_path:
         return
     path = Path(report_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(report_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

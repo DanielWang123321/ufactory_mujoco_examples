@@ -54,7 +54,7 @@ def build_parser(description: str | None, *, default_config: Path) -> argparse.A
         "--mode",
         choices=MODES,
         default=None,
-        help="sim: MuJoCo only; dry-run: real camera + digital-twin preflight (no motion); "
+        help="sim: MuJoCo only; dry-run: real camera + digital-twin check (no motion); "
         "sdk-sim: xArm controller simulation (no motion); real: execute on hardware",
     )
     parser.add_argument(
@@ -83,7 +83,7 @@ def build_parser(description: str | None, *, default_config: Path) -> argparse.A
         "--camera-serial", default=None, help="SDK camera serial number (default: first found)"
     )
     parser.add_argument(
-        "--confirm-real", action="store_true", help="Authorize one real motion cycle (--mode real)"
+        "--confirm-real", action="store_true", help="Confirm one real motion cycle (--mode real)"
     )
     parser.add_argument(
         "--cycles", type=int, default=1, help="Number of cycles (hardware modes: 1)"

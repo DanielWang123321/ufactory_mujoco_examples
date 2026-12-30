@@ -22,7 +22,7 @@ from ufactory_mujoco.kinematics import solve_ik_trajectory
 
 from common import cli
 from common.camera_models import resolve_task_scene
-from common.geometry import GRIP_DOWN_QUAT, angle_deg, canonical_quat
+from common.geometry import GRIP_DOWN_QUAT, angle_deg, normalize_quat_sign
 from common.motion import smooth_step_durations
 from common.sim import (
     ForceFeedbackGains,
@@ -140,13 +140,13 @@ def _tool_relative_nut(robot: TaskSimRobot) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _yaw_rotate_quat(yaw_rad: float, base_quat: np.ndarray) -> np.ndarray:
-    """Left-multiply ``base_quat`` by a world +Z rotation of ``yaw_rad`` and canonicalize sign."""
+    """Left-multiply ``base_quat`` by a world +Z rotation of ``yaw_rad`` and normalize sign."""
     if abs(yaw_rad) < 1e-9:
-        return canonical_quat(base_quat)
+        return normalize_quat_sign(base_quat)
     z_rot = np.array([math.cos(0.5 * yaw_rad), 0.0, 0.0, math.sin(0.5 * yaw_rad)], dtype=np.float64)
     out = np.empty(4, dtype=np.float64)
     mujoco.mju_mulQuat(out, z_rot, base_quat)
-    return canonical_quat(out)
+    return normalize_quat_sign(out)
 
 
 def _plan_j6_grasp_and_quat(
@@ -219,7 +219,7 @@ def _plan_j6_grasp_and_quat(
         "j6_capture_expected_deg": math.degrees(j6_cap_expected),
         "j6_max_cw_available_deg": max_cw_deg,
     }
-    return q_app, canonical_quat(grasp_quat), plan_info
+    return q_app, normalize_quat_sign(grasp_quat), plan_info
 
 
 @dataclass
@@ -298,7 +298,7 @@ class ScrewNutRobot(TaskSimRobot):
         pos0, quat0 = self.get_tcp_pose()
         s = np.linspace(0.0, 1.0, steps + 1)[1:]
         waypoints = pos0 + s[:, None] * (np.asarray(pos, dtype=np.float64) - pos0)
-        quat_goal = canonical_quat(quat)
+        quat_goal = normalize_quat_sign(quat)
         q0_conj = np.array([quat0[0], -quat0[1], -quat0[2], -quat0[3]], dtype=np.float64)
         q_delta_local = np.empty(4, dtype=np.float64)
         mujoco.mju_mulQuat(q_delta_local, q0_conj, quat_goal)
@@ -361,7 +361,7 @@ class ScrewNutRobot(TaskSimRobot):
             self.eval_data,
             self._tcp_site_name(),
             waypoints,
-            canonical_quat(base_quat),
+            normalize_quat_sign(base_quat),
             q_start,
         )
         if not ok:
@@ -430,7 +430,7 @@ class ScrewNutRobot(TaskSimRobot):
             self.eval_data,
             self._tcp_site_name(),
             waypoints,
-            canonical_quat(cur_quat),
+            normalize_quat_sign(cur_quat),
             self.data.qpos.copy(),
         )
         if not ok:
@@ -470,12 +470,12 @@ def _measure_nut_before_grasp(
     tilt = angle_deg(nut_axis, np.array([0.0, 0.0, 1.0], dtype=np.float64))
     if xy_delta > search_radius_m or abs(z_rel) > 0.015:
         raise TaskError(
-            f"Pre-grasp gate: nut missing or outside the search radius "
+            f"Pre-grasp check: nut missing or outside the search radius "
             f"(XY offset {xy_delta * 1000:.1f} mm > {search_radius_m * 1000:.0f} mm, "
             f"z_rel={z_rel * 1000:.1f} mm)"
         )
     if tilt > 20.0:
-        raise TaskError(f"Pre-grasp gate: abnormal nut tilt ({tilt:.1f} deg > 20.0 deg)")
+        raise TaskError(f"Pre-grasp check: abnormal nut tilt ({tilt:.1f} deg > 20.0 deg)")
     return nut_pos.copy(), xy_delta * 1000.0
 
 
@@ -484,12 +484,12 @@ def _verify_gripper_grasp_gap(robot: ScrewNutRobot) -> float:
     meas_gap_mm = float(robot.get_measured_gripper_gap() * 1000.0)
     if meas_gap_mm < MIN_VALID_NUT_GRASP_GAP_MM:
         raise TaskError(
-            f"Grasp gate: measured gap too small ({meas_gap_mm:.1f} mm < "
+            f"Grasp check: measured gap too small ({meas_gap_mm:.1f} mm < "
             f"{MIN_VALID_NUT_GRASP_GAP_MM:.1f} mm), likely an empty grasp"
         )
     if meas_gap_mm > MAX_VALID_NUT_GRASP_GAP_MM:
         raise TaskError(
-            f"Grasp gate: measured gap too large ({meas_gap_mm:.1f} mm > "
+            f"Grasp check: measured gap too large ({meas_gap_mm:.1f} mm > "
             f"{MAX_VALID_NUT_GRASP_GAP_MM:.1f} mm), likely jammed on the bottom flange"
         )
     return meas_gap_mm
@@ -733,7 +733,7 @@ def run_screw_nut(
     robot.move_joints(q_app[: robot.n_arm], 1.6, wait=True)
     robot.check_viewer()
 
-    # Pre-grasp gate: confirm the nut is present and refine its XY before the soft-landing descent.
+    # Pre-grasp check: confirm the nut is present and refine its XY before the soft-landing descent.
     measured_nut_pos, pre_grasp_delta_mm = _measure_nut_before_grasp(
         robot, expected_nut_xy, table_z=nut_table_z
     )
@@ -786,21 +786,21 @@ def run_screw_nut(
     )
     robot.move_cartesian_smooth(hover_pos, grasp_quat, 1.4, steps=28, soft_landing=True, wait=True)
 
-    # Pre-capture gate: the screw must be upright in place and coaxial with the nut in hand.
+    # Pre-capture check: the screw must be upright in place and coaxial with the nut in hand.
     live_screw_pos, live_screw_axis = _screw_pose(robot)
     live_nut_pos, _ = _nut_pose(robot)
     screw_delta = float(np.linalg.norm(live_screw_pos[:2] - active_screw_xy[:2]))
     screw_tilt = angle_deg(live_screw_axis, np.array([0.0, 0.0, 1.0], dtype=np.float64))
     if screw_delta > PRE_GRASP_SEARCH_RADIUS_M or screw_tilt > 10.0:
         raise TaskError(
-            f"Pre-capture gate: fixed screw missing or displaced "
+            f"Pre-capture check: fixed screw missing or displaced "
             f"(offset {screw_delta * 1000:.1f} mm, tilt {screw_tilt:.1f} deg)"
         )
     xy_offset = live_screw_pos[:2] - live_nut_pos[:2]
     pre_capture_comp_mm = float(np.linalg.norm(xy_offset) * 1000.0)
     if pre_capture_comp_mm > 6.0:
         raise TaskError(
-            f"Pre-capture gate: nut-to-screw coaxial offset too large "
+            f"Pre-capture check: nut-to-screw coaxial offset too large "
             f"({pre_capture_comp_mm:.2f} mm > 6.0 mm)"
         )
     capture_pos = np.array(

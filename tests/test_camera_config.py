@@ -16,7 +16,7 @@ from ufactory_mujoco.calibration import (
     flange_m_quat_to_tcp_mm_rpy,
     load_kinematics_calibration,
 )
-from ufactory_mujoco.safety import SafetyGateError
+from ufactory_mujoco.safety import SafetyError
 
 from common.camera_models import resolve_task_scene
 from common.cli import build_parser, resolve_run_options
@@ -117,7 +117,7 @@ def test_migrated_handeye_matches_reference_euler_and_hash(tmp_path):
     assert modified["handeye_sha256"] != context["handeye_sha256"]
 
 
-def test_verify_controller_tcp_offset_and_fk_gate():
+def test_verify_controller_tcp_offset_and_fk_check():
     from examples.pick_cup import pick_cup as task
 
     calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
@@ -149,10 +149,10 @@ def test_verify_controller_tcp_offset_and_fk_gate():
     assert checked["tcp_load"] == [0.82, [0.0, 0.0, 48.0]]
     assert checked["fk_flange_pos_error_mm"] < 1e-6
 
-    with pytest.raises(SafetyGateError, match="does not match Gripper G2"):
+    with pytest.raises(SafetyError, match="does not match Gripper G2"):
         verify_controller_tcp_offset_and_fk(make_robot([0.0] * 6, sdk_tcp_zero))
 
-    with pytest.raises(SafetyGateError, match="disagrees with calibrated MuJoCo link6"):
+    with pytest.raises(SafetyError, match="disagrees with calibrated MuJoCo link6"):
         verify_controller_tcp_offset_and_fk(make_robot(g2_offset, sdk_tcp_zero))
 
 
@@ -202,12 +202,12 @@ def test_live_intrinsics_override_yaml_and_validate_dimensions():
         resolve_camera_config(old, color, depth, {**meta, "distortion": [0.1, 0, 0, 0, 0]})
 
 
-def test_failure_report_preserves_capture_and_calibration_evidence(tmp_path):
+def test_failure_report_preserves_capture_and_calibration_diagnostics(tmp_path):
     _, context = camera_run_context("realsense", None)
-    payload = {"mode": "real", "ok": False, "completed": False, **context}
+    report_data = {"mode": "real", "ok": False, "completed": False, **context}
     report = tmp_path / "failure.json"
     with pytest.raises(PerceptionError, match="clipped"):
-        with pipeline_error_report(report, payload):
+        with pipeline_error_report(report, report_data):
             record_camera_frame(context, "overview", {"serial": "SDK-SN", "width": 640})
             raise PerceptionError("Cup is clipped")
     saved = json.loads(report.read_text())

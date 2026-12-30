@@ -184,6 +184,44 @@ class SceneChecker(CollisionChecker):
         }
         self.last_gripper_distance = self.query_margin
         self.checked_gripper_min = self.query_margin
+        if self.carried is not None:
+            self._refresh_joint_radii()
+
+    def _refresh_joint_radii(self) -> None:
+        super()._refresh_joint_radii()
+        carried = getattr(self, "carried", None)
+        if carried is None:
+            return
+        payload_ext = 0.0
+        for g in range(self.model.ngeom):
+            if int(self.model.geom_bodyid[g]) != self.payload_id:
+                continue
+            if int(self.model.geom_contype[g]) == 0 and int(self.model.geom_conaffinity[g]) == 0:
+                continue
+            rbound = float(self.model.geom_rbound[g])
+            if np.isfinite(rbound) and rbound >= 0.0:
+                payload_ext = max(
+                    payload_ext, float(np.linalg.norm(self.model.geom_pos[g])) + rbound
+                )
+        if payload_ext <= 0.0:
+            return
+        site_id = self.model.site(SITE).id
+        site_bid = int(self.model.site_bodyid[site_id])
+        r_site = np.empty(9, dtype=np.float64)
+        mujoco.mju_quat2Mat(r_site, self.model.site_quat[site_id])
+        rel_pos = self.model.site_pos[site_id] + r_site.reshape(3, 3) @ carried.position
+        dist = float(np.linalg.norm(rel_pos)) + payload_ext
+        body_to_arm: dict[int, list[int]] = {}
+        for idx, jid_np in enumerate(self._arm_jnt_ids):
+            body_to_arm.setdefault(int(self.model.jnt_bodyid[int(jid_np)]), []).append(idx)
+        cur = site_bid
+        while cur > 0:
+            for arm_idx in body_to_arm.get(cur, ()):
+                jid = int(self._arm_jnt_ids[arm_idx])
+                anchor = float(np.linalg.norm(self.model.jnt_pos[jid]))
+                self._joint_radii[arm_idx] = max(self._joint_radii[arm_idx], dist + anchor)
+            dist += float(np.linalg.norm(self.model.body_pos[cur]))
+            cur = int(self.model.body_parentid[cur])
 
     def _set_q(self, q: np.ndarray) -> None:
         q = np.asarray(q, dtype=float)
@@ -209,18 +247,57 @@ class SceneChecker(CollisionChecker):
         mujoco.mj_comPos(self.model, self.data)
         mujoco.mj_collision(self.model, self.data)
 
+    def _is_allowed_payload_contact(self, first: int, second: int, distance: float) -> bool:
+        if self.payload_id not in (first, second):
+            return False
+        other = second if first == self.payload_id else first
+        return (self.allow_table and other == 0 and distance >= -0.001) or (
+            self.allow_fingers and other in self.finger_ids and distance >= -0.002
+        )
+
     def _contacts(self, q):
-        contacts = super()._contacts(q)
-        result = []
-        for first, second, distance in contacts:
-            if self.payload_id in (first, second):
-                other = second if first == self.payload_id else first
-                if (self.allow_table and other == 0 and distance >= -0.001) or (
-                    self.allow_fingers and other in self.finger_ids and distance >= -0.002
-                ):
-                    continue
-            result.append((first, second, distance))
-        return result
+        return [
+            (first, second, distance)
+            for first, second, distance in super()._contacts(q)
+            if not self._is_allowed_payload_contact(first, second, distance)
+        ]
+
+    def _clearance_within(
+        self, q: np.ndarray, window: float, safety_margin: float
+    ) -> tuple[bool, float]:
+        mech_margin = min(safety_margin, GRIPPER_MECHANISM_CLEARANCE_M)
+        eff_window = max(window, safety_margin, mech_margin)
+        self._set_window(eff_window)
+        self._set_q(q)
+        pairs = self._candidate_geom_pairs()
+        if not pairs:
+            self.last_gripper_distance = min(self.query_margin, eff_window)
+            return False, float("inf")
+        env_min = float("inf")
+        mech_min = float("inf")
+        for g1, g2, b1, b2 in pairs:
+            dist = float(mujoco.mj_geomDistance(self.model, self.data, g1, g2, eff_window, None))
+            if self._is_allowed_payload_contact(b1, b2, dist):
+                continue
+            if b1 in self.gripper_body_ids and b2 in self.gripper_body_ids:
+                if dist < mech_margin:
+                    self.last_gripper_distance = dist
+                    return True, dist
+                if dist < eff_window and dist < mech_min:
+                    mech_min = dist
+            else:
+                if dist < safety_margin:
+                    return True, dist
+                if dist < window and dist < env_min:
+                    env_min = dist
+        if np.isfinite(mech_min):
+            self.last_gripper_distance = mech_min
+            eff_mech = safety_margin + (mech_min - mech_margin)
+            if eff_mech < window:
+                env_min = min(env_min, eff_mech)
+        else:
+            self.last_gripper_distance = min(self.query_margin, eff_window)
+        return False, env_min
 
     def min_distance(self, q: np.ndarray) -> float:
         """Environment/arm/payload clearance; measure G2 mechanism clearance separately."""

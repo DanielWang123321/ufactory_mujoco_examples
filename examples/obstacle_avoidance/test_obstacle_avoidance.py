@@ -365,7 +365,7 @@ def test_two_invalid_interpolations_prevent_local_physics(monkeypatch, plans):
 
 
 @pytest.mark.parametrize("defect", ["velocity", "acceleration", "endpoint", "timestep"])
-def test_trajectory_defects_fail_preflight(defect, plans):
+def test_trajectory_defects_fail_validation(defect, plans):
     plan, _ = plans()
     tr = copy.deepcopy(plan.trajectory)
     if defect == "velocity":

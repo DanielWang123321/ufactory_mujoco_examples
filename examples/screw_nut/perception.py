@@ -302,7 +302,7 @@ def _refine_circular_silhouette_xy(
     Mirror-chrome flange nuts cause asymmetric stereo-IR glare dropout on one side of the hex body,
     biasing raw 3D point medians by several millimeters. Because the 29 mm circular bottom flange
     forms a complete 2D silhouette against the matte green mat, its hole-filled outer contour
-    recovers the coaxial nut center without losing 3D presence/height safety gates.
+    recovers the coaxial nut center without losing 3D presence/height safety checks.
     """
     if len(seed_px) < 25:
         return None

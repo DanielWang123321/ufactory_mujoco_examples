@@ -20,8 +20,8 @@ Objects are moved only through simulated contacts (no welds or attachments). Eve
 | Mode | What runs | Robot moves? |
 | :--- | :--- | :--- |
 | `sim` (default) | MuJoCo simulation only | No |
-| `dry-run` | Camera detection + digital-twin preflight | No |
-| `sdk-sim` | The preflight joint stream is replayed in the xArm controller's simulation mode | No |
+| `dry-run` | Camera detection + digital-twin check | No |
+| `sdk-sim` | The planned joint trajectory is replayed in the xArm controller's simulation mode | No |
 | `real` | Full task on the robot; requires `--confirm-real` | Yes |
 
 ## Requirements
@@ -32,7 +32,7 @@ Objects are moved only through simulated contacts (no welds or attachments). Eve
 
 ## Installation
 
-This repository uses robot models, IK, collision checking, and safety gates from [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco). Clone both repositories into the same folder:
+This repository uses robot models, IK, collision checking, and safety checks from [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco). Clone both repositories into the same folder:
 
 ```bash
 mkdir workspace && cd workspace
@@ -90,7 +90,7 @@ For acceptance, run single cup, two cups (`--num-cups 2`), three cups (`--num-cu
 4. **Scene and initial pose**: place the robot at the initial hover TCP pose `[300, 0, 400, 180, 0, 0]` for D435 (`[300, 0, 300, 180, 0, 0]` for Gemini) (`[x_mm, y_mm, z_mm, roll_deg, pitch_deg, yaw_deg]`) so the wrist camera overlooks the workspace; each run returns to this starting pose. Keep every cup fully inside the detection view; a silhouette touching its boundary is rejected. Adjust the observation height or object positions if needed. The perception is tuned for white paper cups and metal parts on a green table mat inside X ∈ [0.20, 0.60] m, Y ∈ [−0.30, 0.22] m (robot base frame).
 
 > [!CAUTION]
-> `real` mode moves the robot. Keep the emergency stop within reach, run `dry-run` and `sdk-sim` first, and check that the workspace is clear. `--confirm-real` authorizes one cycle only.
+> `real` mode moves the robot. Keep the emergency stop within reach, run `dry-run` and `sdk-sim` first, and check that the workspace is clear. `--confirm-real` allows one cycle only.
 
 ## Repository layout
 
@@ -112,7 +112,7 @@ ufactory_mujoco_examples/
 │   ├── __main__.py         # python -m examples.<task>
 │   ├── <task>.py           # simulation task + CLI
 │   ├── perception.py       # camera detection and post-task verification
-│   ├── sim2real.py         # digital-twin preflight, sdk-sim, real execution
+│   ├── sim2real.py         # digital-twin check, sdk-sim, real execution
 │   ├── scene.xml, config.yaml, assets/ (symlinks)
 │   └── test_<task>.py
 ├── assets/                 # task-object meshes and generators (paper cup, screw/nut)

@@ -17,7 +17,7 @@ from ufactory_mujoco.compose import initial_keyframe, load_model
 from ufactory_mujoco.robots import model_dir
 
 from common.camera_models import (
-    CANONICAL_CAMERA_MODELS,
+    SUPPORTED_CAMERA_MODELS,
     apply_handeye_mount_to_model,
     resolve_camera_model,
     resolve_task_scene,
@@ -86,7 +86,7 @@ def test_upstream_camera_assets_are_composed_without_local_copies():
 
 
 @pytest.mark.parametrize("task", TASKS)
-@pytest.mark.parametrize("cam_model", CANONICAL_CAMERA_MODELS)
+@pytest.mark.parametrize("cam_model", SUPPORTED_CAMERA_MODELS)
 def test_all_examples_compile_with_every_camera_model(task: str, cam_model: str):
     base_scene = REPO_ROOT / "examples" / task / "scene.xml"
     scene_path = resolve_task_scene(base_scene, camera_type="realsense", camera_model=cam_model)
@@ -290,7 +290,7 @@ def test_offscreen_wrist_render_distinguishes_all_camera_models():
     vis_dir.mkdir(parents=True, exist_ok=True)
     renders: dict[str, np.ndarray] = {}
 
-    for cam_model in CANONICAL_CAMERA_MODELS:
+    for cam_model in SUPPORTED_CAMERA_MODELS:
         scene_path = resolve_task_scene(base_scene, camera_type="realsense", camera_model=cam_model)
         model = mujoco.MjModel.from_xml_path(str(scene_path))
         data = mujoco.MjData(model)
@@ -318,8 +318,8 @@ def test_offscreen_wrist_render_distinguishes_all_camera_models():
         assert cv2.imwrite(str(vis_dir / f"wrist_{cam_model}.png"), bgr)
         renders[cam_model] = rgb.astype(np.float32)
 
-    for i, a in enumerate(CANONICAL_CAMERA_MODELS):
-        for b in CANONICAL_CAMERA_MODELS[i + 1 :]:
+    for i, a in enumerate(SUPPORTED_CAMERA_MODELS):
+        for b in SUPPORTED_CAMERA_MODELS[i + 1 :]:
             diff = np.abs(renders[a] - renders[b])
             changed_px = int(np.count_nonzero(np.max(diff, axis=2) > 8.0))
             assert changed_px > 500, (

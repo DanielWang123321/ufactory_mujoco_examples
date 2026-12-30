@@ -12,7 +12,7 @@ from common.sim2real import camera_run_context
 from examples.pick_cup import perception, sim2real
 
 
-@pytest.mark.parametrize("outcome", ["success", "missing", "failed_preflight"])
+@pytest.mark.parametrize("outcome", ["success", "missing", "failed_twin_check"])
 def test_near_measurement_uses_live_metadata_and_retreats_on_failure(monkeypatch, outcome):
     initial = perception.pose_estimate_from_manual(0.40, -0.04, 0.0)
     refined = perception.pose_estimate_from_manual(0.41, -0.04, 2.0)
@@ -30,7 +30,7 @@ def test_near_measurement_uses_live_metadata_and_retreats_on_failure(monkeypatch
     color = np.zeros((480, 640, 3), dtype=np.uint8)
     depth = np.full((480, 640), 0.28, dtype=np.float32)
     _, context = camera_run_context("realsense", None)
-    payload, motions, captured, preflights = {}, [], [], []
+    report_data, motions, captured, twin_checks = {}, [], [], []
     persistent_stream = object()
     lookdown_z = []
     monkeypatch.setattr(
@@ -59,19 +59,19 @@ def test_near_measurement_uses_live_metadata_and_retreats_on_failure(monkeypatch
         return (None if outcome == "missing" else refined), {"reason": "missing"}
 
     twin = NS(
-        ok=outcome != "failed_preflight",
+        ok=outcome != "failed_twin_check",
         failures=("collision",),
-        as_dict=lambda: {"ok": outcome != "failed_preflight"},
-        shadow_stream_rad=np.zeros((2, 6)),
+        as_dict=lambda: {"ok": outcome != "failed_twin_check"},
+        planned_trajectory_rad=np.zeros((2, 6)),
     )
 
-    def preflight(pose, target, **kwargs):
-        preflights.append((pose, kwargs))
+    def twin_check(pose, target, **kwargs):
+        twin_checks.append((pose, kwargs))
         return twin
 
     monkeypatch.setattr(sim2real, "capture_rgbd_frame", capture)
     monkeypatch.setattr(sim2real, "detect_single_cup_near", detect)
-    monkeypatch.setattr(sim2real, "run_digital_twin_preflight", preflight)
+    monkeypatch.setattr(sim2real, "run_digital_twin_check", twin_check)
 
     def run():
         return sim2real._refine_cup_before_grasp(
@@ -86,17 +86,17 @@ def test_near_measurement_uses_live_metadata_and_retreats_on_failure(monkeypatch
             cam_stream=persistent_stream,
             camera_context=context,
             save_vis_path=None,
-            result_payload=payload,
+            report_data=report_data,
         )
 
     if outcome == "success":
         pose, report = run()
         assert pose is refined and report is twin and len(motions) == 1
         assert motions[0][1] is True
-        assert payload["refinement_xy_mm"] == pytest.approx(10.0, abs=0.2)
-        assert len(payload["refined_program_sha256"]) == 64
+        assert report_data["refinement_xy_mm"] == pytest.approx(10.0, abs=0.2)
+        assert report_data["refined_digital_twin"]["ok"] is True
     else:
-        with pytest.raises((sim2real.SafetyGateError, perception.PerceptionError)):
+        with pytest.raises((sim2real.SafetyError, perception.PerceptionError)):
             run()
         assert len(motions) == 2 and motions[-1][1] is True
         assert np.array_equal(motions[-1][0][0], q_obs)
@@ -106,11 +106,11 @@ def test_near_measurement_uses_live_metadata_and_retreats_on_failure(monkeypatch
     assert context["camera_frames"][0]["stage"] == "near_cup"
     assert context["camera_frames"][0]["T_base_flange"] == np.eye(4).tolist()
     if outcome != "missing":
-        assert preflights[0][0] is refined
-        assert np.array_equal(preflights[0][1]["q_init"], q_hover)
-        assert np.array_equal(preflights[0][1]["q_return"], q_obs)
+        assert twin_checks[0][0] is refined
+        assert np.array_equal(twin_checks[0][1]["q_init"], q_hover)
+        assert np.array_equal(twin_checks[0][1]["q_return"], q_obs)
     else:
-        assert not preflights
+        assert not twin_checks
 
 
 def test_target_cylinder_in_camera_view_distinguishes_high_and_low_observation():

@@ -12,7 +12,7 @@ import pytest
 import yaml
 from ufactory_mujoco.calibration import apply_calibration_to_model, load_kinematics_calibration
 from ufactory_mujoco.kinematics import solve_ik
-from ufactory_mujoco.safety import SafetyGateError
+from ufactory_mujoco.safety import SafetyError
 
 from common.camera import CameraError
 from common.camera_models import resolve_task_scene
@@ -158,7 +158,7 @@ def test_screw_nut_trajectory_smooth_deceleration_and_soft_landing() -> None:
         (0.3560, -0.1028),
     )
     q_obs = np.array([0.0, -0.55, -0.35, 0.0, 0.90, 0.0], dtype=np.float64)
-    report = sim2real.run_digital_twin_preflight(
+    report = sim2real.run_digital_twin_check(
         nut_est,
         screw_est,
         thread_turns=3.0,
@@ -167,7 +167,7 @@ def test_screw_nut_trajectory_smooth_deceleration_and_soft_landing() -> None:
         handeye_yaml=SAMPLE_HANDEYE_YAML,
         headless=True,
     )
-    assert report.ok, f"Digital twin preflight failed: {report.failures}"
+    assert report.ok, f"Digital twin check failed: {report.failures}"
 
     dt = 0.02
     q_cur = q_obs.copy()
@@ -200,7 +200,7 @@ def test_screw_nut_trajectory_smooth_deceleration_and_soft_landing() -> None:
 
 
 def test_pre_grasp_missing_nut_or_empty_grasp_aborts(monkeypatch) -> None:
-    """Verify pre-grasp nut displacement/missing gate and Gripper G2 empty-grasp gate."""
+    """Verify pre-grasp nut displacement/missing check and Gripper G2 empty-grasp check."""
     # Case 1: Nut displaced outside search radius when robot reaches overhead approach pose
     with ScrewNutRobot(viewer=False) as robot:
         orig_pose = demo._nut_pose
@@ -426,7 +426,7 @@ def test_z_axis_closed_loop_adaptation_under_slip() -> None:
         assert abs((z1 - z0) - 0.0036) < 2e-4
 
 
-def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_path) -> None:
+def test_low_pose_overview_lift_check_and_retreat_on_failure(monkeypatch, tmp_path) -> None:
     """Real mode lifts safely from low TCP Z (~150 mm) and retreats to q_obs if overview fails."""
     calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
     model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(demo.SCENE)))
@@ -466,7 +466,7 @@ def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_pat
             mujoco.mj_forward(self.model, self.data)
             return self.q_cur.copy()
 
-        def unlock_motion(self, _approval):
+        def unlock_motion(self, _verified_motion):
             self.motion_unlocked = True
 
     motions: list[tuple[list[np.ndarray], bool]] = []
@@ -480,9 +480,9 @@ def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_pat
         def close(self):
             return None
 
-    def fake_auth(_arm, *, confirm_real: bool, **_kwargs):
+    def fake_verify(_arm, *, confirm_real: bool, **_kwargs):
         if not confirm_real:
-            raise SafetyGateError("real motion requires --confirm-real")
+            raise SafetyError("real motion requires --confirm-real")
         return NS(ok=True)
 
     def fake_stream(robot, wps, *, soft_landing: bool = False, **_kwargs):
@@ -502,7 +502,7 @@ def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_pat
             "fk_flange_rot_error_deg": 0.0001,
         },
     )
-    monkeypatch.setattr(sim2real, "authorize_real_motion", fake_auth)
+    monkeypatch.setattr(sim2real, "verify_real_motion", fake_verify)
     monkeypatch.setattr(sim2real, "stream_waypoints_on_real", fake_stream)
     monkeypatch.setattr(sim2real, "create_camera_stream", lambda *a, **kw: FakeCamStream())
     monkeypatch.setattr(
@@ -527,12 +527,12 @@ def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_pat
     monkeypatch.setattr(sim2real, "detect_nut_and_screw_overview", fail_overview)
 
     # 1. Without --confirm-real, low-pose lift must fail closed before opening camera or moving.
-    with pytest.raises(SafetyGateError, match="confirm-real"):
+    with pytest.raises(SafetyError, match="confirm-real"):
         sim2real.run_sim2real_pipeline(
             mode="real",
             confirm_real=False,
             handeye_path=DEFAULT_HANDEYE_YAML,
-            report_path=tmp_path / "gate_report.json",
+            report_path=tmp_path / "check_report.json",
         )
     assert len(motions) == 0 and cam_starts == 0
 
@@ -551,7 +551,7 @@ def test_low_pose_overview_lift_gate_and_retreat_on_failure(monkeypatch, tmp_pat
     assert not np.allclose(motions[0][0][-1], q_low, atol=0.05)
     assert np.allclose(motions[1][0][-1], q_low, atol=1e-6)
     saved = report_path.read_text(encoding="utf-8")
-    assert '"overview_lift_sha256"' in saved and '"ok": false' in saved
+    assert '"lifted_to_overview": true' in saved and '"ok": false' in saved
 
 
 def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_path) -> None:
@@ -622,7 +622,7 @@ def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_pat
         retreat_waypoints=[q_obs.copy()],
     )
     twin = NS(ok=True, waypoints=twin_wps, metrics={"expected_nut_z_mm": 14.0})
-    payload: dict[str, object] = {}
+    report_data: dict[str, object] = {}
 
     with pytest.raises(CameraError, match="USB disconnected"):
         sim2real._execute_real(
@@ -630,7 +630,7 @@ def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_pat
             calib=calib,
             checker=checker,
             twin_report=twin,
-            result_payload=payload,
+            report_data=report_data,
             nut_est=nut_est,
             screw_est=screw_est,
             use_lookdown=False,
@@ -643,8 +643,6 @@ def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_pat
             handeye_path=DEFAULT_HANDEYE_YAML,
             confirm_real=True,
             cycles=1,
-            cfg_hash="cfg",
-            prog_hash="prog",
             post_verify=True,
             save_vis_path=None,
             save_after_vis_path=None,
@@ -654,14 +652,14 @@ def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_pat
     assert len(motions) >= 2
     assert not np.allclose(motions[-2][-1], q_obs, atol=0.05)
     assert np.allclose(motions[-1][-1], q_obs, atol=1e-6)
-    assert payload["manipulation_completed"] is True
-    assert payload["measured_grasp_gaps_mm"] == [19.0]
-    assert len(payload["stroke_logs"]) == 1
-    assert payload["final_joint_error_rad"] < 1e-6
+    assert report_data["manipulation_completed"] is True
+    assert report_data["measured_grasp_gaps_mm"] == [19.0]
+    assert len(report_data["stroke_logs"]) == 1
+    assert report_data["final_joint_error_rad"] < 1e-6
 
 
-def test_digital_twin_preflight_shoulder_seating_stability() -> None:
-    """Shoulder seating stop must keep 10-turn preflight stable across small q_init perturbations."""
+def test_digital_twin_check_shoulder_seating_stability() -> None:
+    """Shoulder seating stop must keep 10-turn twin check stable across small q_init perturbations."""
     calib_path = (
         DEFAULT_CALIBRATION_YAML if DEFAULT_CALIBRATION_YAML.is_file() else SAMPLE_CALIBRATION_YAML
     )
@@ -692,7 +690,7 @@ def test_digital_twin_preflight_shoulder_seating_stability() -> None:
     q_pert[5] += 0.002
 
     for q_seed in (q_cap, q_pert):
-        report = sim2real.run_digital_twin_preflight(
+        report = sim2real.run_digital_twin_check(
             nut_est,
             screw_est,
             thread_turns=10.0,
@@ -701,7 +699,7 @@ def test_digital_twin_preflight_shoulder_seating_stability() -> None:
             handeye_yaml=DEFAULT_HANDEYE_YAML,
             headless=True,
         )
-        assert report.ok, f"Preflight failed: {report.failures}"
+        assert report.ok, f"Digital twin check failed: {report.failures}"
         assert report.metrics["tilt_deg"] < 1.0
         assert abs(report.metrics["nut_z_mm"] - 14.0) < 0.5
         assert report.metrics["rotated_deg"] >= 3500.0
@@ -730,7 +728,7 @@ def test_real_initial_pilot_z_offset_avoids_screw_tip_jam_and_seats(monkeypatch,
     nut_est, screw_est = perception.pose_estimates_from_manual(
         (0.3538, -0.0114), 0.0, (0.3560, -0.1028)
     )
-    twin = sim2real.run_digital_twin_preflight(
+    twin = sim2real.run_digital_twin_check(
         nut_est,
         screw_est,
         thread_turns=10.0,
@@ -776,13 +774,13 @@ def test_real_initial_pilot_z_offset_avoids_screw_tip_jam_and_seats(monkeypatch,
     monkeypatch.setattr(sim2real, "stream_waypoints_on_real", fake_stream)
     monkeypatch.setattr(sim2real, "DEFAULT_EXEC_LOG_PATH", tmp_path / "exec.log")
 
-    payload: dict[str, object] = {}
+    report_data: dict[str, object] = {}
     sim2real._execute_real(
         robot,
         calib=calib,
         checker=checker,
         twin_report=twin,
-        result_payload=payload,
+        report_data=report_data,
         nut_est=nut_est,
         screw_est=screw_est,
         use_lookdown=False,
@@ -795,8 +793,6 @@ def test_real_initial_pilot_z_offset_avoids_screw_tip_jam_and_seats(monkeypatch,
         handeye_path=SAMPLE_HANDEYE_YAML,
         confirm_real=True,
         cycles=1,
-        cfg_hash="cfg",
-        prog_hash="prog",
         post_verify=False,
         save_vis_path=None,
         save_after_vis_path=None,
@@ -808,9 +804,9 @@ def test_real_initial_pilot_z_offset_avoids_screw_tip_jam_and_seats(monkeypatch,
     expected_pilot_z = demo.CAPTURE_SCREW_TCP_Z_M + sim2real.REAL_INITIAL_PILOT_Z_OFFSET_M
     assert min(lift_align_z) >= expected_pilot_z - 1e-3
 
-    assert payload["ok"] is True
-    assert payload["adaptive_extra_strokes"] >= 2
-    stroke_logs = payload["stroke_logs"]
+    assert report_data["ok"] is True
+    assert report_data["adaptive_extra_strokes"] >= 2
+    stroke_logs = report_data["stroke_logs"]
     assert stroke_logs[0]["tcp_z_start_mm"] >= expected_pilot_z * 1000.0 - 0.5
     assert stroke_logs[-1]["tcp_z_end_mm"] <= demo.THREAD_END_TCP_Z_M * 1000.0 + 1.2
 
@@ -840,7 +836,7 @@ def _run_fake_execute_real(
     assert ok
     q_obs = np.asarray(q_sol[:6], dtype=np.float64).copy()
 
-    twin = sim2real.run_digital_twin_preflight(
+    twin = sim2real.run_digital_twin_check(
         nut_est,
         screw_est,
         thread_turns=10.0,
@@ -881,13 +877,13 @@ def _run_fake_execute_real(
     monkeypatch.setattr(sim2real, "stream_waypoints_on_real", fake_stream)
     monkeypatch.setattr(sim2real, "DEFAULT_EXEC_LOG_PATH", tmp_path / "exec.log")
 
-    payload: dict[str, object] = {}
+    report_data: dict[str, object] = {}
     sim2real._execute_real(
         robot,
         calib=calib,
         checker=checker,
         twin_report=twin,
-        result_payload=payload,
+        report_data=report_data,
         nut_est=nut_est,
         screw_est=screw_est,
         use_lookdown=False,
@@ -900,14 +896,12 @@ def _run_fake_execute_real(
         handeye_path=SAMPLE_HANDEYE_YAML,
         confirm_real=True,
         cycles=1,
-        cfg_hash="cfg",
-        prog_hash="prog",
         post_verify=False,
         save_vis_path=None,
         save_after_vis_path=None,
         report_path=tmp_path / "report.json",
     )
-    return checker, q_obs, twin, motions, payload
+    return checker, q_obs, twin, motions, report_data
 
 
 def test_split_nut_and_screw_table_z_aligns_stroke1_without_upward_jump(
@@ -928,7 +922,7 @@ def test_split_nut_and_screw_table_z_aligns_stroke1_without_upward_jump(
         height_mm=42.58,
         point_count=1741,
     )
-    checker, _q_obs, twin, motions, payload = _run_fake_execute_real(
+    checker, _q_obs, twin, motions, report_data = _run_fake_execute_real(
         monkeypatch,
         tmp_path,
         nut_est=nut_est,
@@ -938,7 +932,7 @@ def test_split_nut_and_screw_table_z_aligns_stroke1_without_upward_jump(
 
     assert twin.ok is True, twin.failures
     assert abs(twin.metrics["nut_z_mm"] - 14.0) < 0.5
-    assert payload["ok"] is True
+    assert report_data["ok"] is True
 
     # motions[2] is stroke 1 ([5/6]); its Z above screw_table_z must never rise above pilot height.
     pilot_top_z = demo.CAPTURE_SCREW_TCP_Z_M + sim2real.REAL_INITIAL_PILOT_Z_OFFSET_M
@@ -961,14 +955,14 @@ def test_execute_real_lost_nut_regrip_aborts_safely_to_start(monkeypatch, tmp_pa
         close_calls += 1
         return 20.0 if close_calls == 1 else 15.0
 
-    _checker, q_obs, twin, motions, payload = _run_fake_execute_real(
+    _checker, q_obs, twin, motions, report_data = _run_fake_execute_real(
         monkeypatch, tmp_path, nut_est=nut_est, screw_est=screw_est, gap_fn=fake_gap
     )
 
     assert twin.ok is True
-    assert len(payload["stroke_logs"]) == 1
-    assert payload["aborted"] is True
-    assert payload["aborted_lost_nut"] is True
-    assert payload["ok"] is False
-    assert payload["final_joint_error_rad"] < 1e-6
+    assert len(report_data["stroke_logs"]) == 1
+    assert report_data["aborted"] is True
+    assert report_data["aborted_lost_nut"] is True
+    assert report_data["ok"] is False
+    assert report_data["final_joint_error_rad"] < 1e-6
     assert np.allclose(motions[-1][-1], q_obs, atol=1e-6)

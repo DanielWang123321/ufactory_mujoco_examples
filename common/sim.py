@@ -73,10 +73,10 @@ class TaskSimRobot(SimRobot):
             mujoco.mj_forward(self.model, self.eval_data)
 
     def _configure_model(self) -> None:
-        """Hook for model edits (friction, priorities, ...) before calibration is applied."""
+        """Callback for model edits (friction, priorities, ...) before calibration is applied."""
 
     def _before_step(self) -> None:
-        """Hook executed before every physics step (after the viewer check)."""
+        """Callback executed before every physics step (after the viewer check)."""
 
     def move_joints(self, q_goal: np.ndarray, duration: float, wait: bool = True) -> None:
         if self.active_waypoint_sink is not None:

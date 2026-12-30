@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, UFACTORY Inc.
-"""Sim-to-Real pipeline for stack_cups: perception, digital-twin preflight, and hardware execution.
+"""Sim-to-Real pipeline for stack_cups: perception, digital-twin check, and hardware execution.
 
 Modes: ``dry-run`` (camera + digital twin, no motion), ``sdk-sim`` (xArm controller simulation),
 ``real`` (one cycle on hardware, requires ``--confirm-real``). In ``real`` mode with camera
@@ -19,11 +19,10 @@ import numpy as np
 from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_calibration
 from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import (
-    SafetyGateError,
-    authorize_real_motion,
+    SafetyError,
     enforce_single_cycle,
     run_sdk_simulation,
-    stream_sha256,
+    verify_real_motion,
 )
 from ufactory_mujoco.xarm_robot import XArmRobot
 
@@ -40,7 +39,6 @@ from common.objects.paper_cup import GRASP_AXIS_OFFSET_M
 from common.paths import DEFAULT_CALIBRATION_YAML, DEFAULT_HANDEYE_YAML, DEFAULT_ROBOT_IP
 from common.sim2real import (
     camera_run_context,
-    config_sha256,
     flange_pose,
     make_collision_checker,
     pipeline_error_report,
@@ -102,7 +100,7 @@ class MultiCupTwinReport:
     min_collision_dist_mm: float
     max_joint_step_rad: float
     waypoint_count: int
-    shadow_stream_rad: np.ndarray
+    planned_trajectory_rad: np.ndarray
     cycles: list[task.CupCycleWaypoints]
     failures: tuple[str, ...] = ()
 
@@ -117,7 +115,7 @@ class MultiCupTwinReport:
             "min_collision_dist_mm": float(self.min_collision_dist_mm),
             "max_joint_step_rad": float(self.max_joint_step_rad),
             "waypoint_count": int(self.waypoint_count),
-            "shadow_samples": len(self.shadow_stream_rad),
+            "trajectory_samples": len(self.planned_trajectory_rad),
             "failures": list(self.failures),
         }
 
@@ -154,14 +152,14 @@ def select_safe_stack_target_xy(
 ) -> np.ndarray:
     """Choose and validate a safe stacking target XY separated from all detected cups."""
     if not cup_poses:
-        raise SafetyGateError("No cup poses given; cannot plan a stack target")
+        raise SafetyError("No cup poses given; cannot plan a stack target")
 
     if requested_target_xy is not None:
         target = np.asarray(requested_target_xy, dtype=np.float64).reshape(2)
         validate_xy_in_workspace(target, "Requested stack target", bounds)
         min_d = _min_distance_to_cups(target, cup_poses)
         if min_d < MIN_PICK_PLACE_SEPARATION_M:
-            raise SafetyGateError(
+            raise SafetyError(
                 f"Stack target ({target[0]:.3f}, {target[1]:.3f}) m is too close to a cup "
                 f"({min_d * 1000:.1f} mm < {MIN_PICK_PLACE_SEPARATION_M * 1000:.0f} mm)"
             )
@@ -176,7 +174,7 @@ def select_safe_stack_target_xy(
             valid_candidates.append((min_d, cand))
 
     if not valid_candidates:
-        raise SafetyGateError(
+        raise SafetyError(
             "All default stack targets are too close to the cups; pass a clear one with --target-xy"
         )
 
@@ -187,7 +185,7 @@ def select_safe_stack_target_xy(
     return valid_candidates[0][1].copy()
 
 
-def _build_multi_cup_shadow_stream(
+def _build_multi_cup_trajectory(
     q_init: np.ndarray,
     cycles: list[task.CupCycleWaypoints],
     *,
@@ -256,7 +254,7 @@ def _build_multi_cup_shadow_stream(
     return np.vstack(chunks)
 
 
-def run_digital_twin_preflight(
+def run_digital_twin_check(
     cup_poses: list[CupPoseEstimate],
     target_xy_m: np.ndarray,
     *,
@@ -326,14 +324,16 @@ def run_digital_twin_preflight(
     if not failures and cycles:
         cycles[-1].retreat_waypoints.append(q_start.copy())
 
-    shadow_stream = _build_multi_cup_shadow_stream(q_start, cycles)
+    planned_trajectory = _build_multi_cup_trajectory(q_start, cycles)
     max_step_rad = (
-        float(np.max(np.abs(np.diff(shadow_stream, axis=0)))) if len(shadow_stream) > 1 else 0.0
+        float(np.max(np.abs(np.diff(planned_trajectory, axis=0))))
+        if len(planned_trajectory) > 1
+        else 0.0
     )
 
     fk_model = checker.model
     fk_data = mujoco.MjData(fk_model)
-    for idx, q_sample in enumerate(shadow_stream):
+    for idx, q_sample in enumerate(planned_trajectory):
         if np.any(q_sample < checker.q_lo - 1e-6) or np.any(q_sample > checker.q_hi + 1e-6):
             failures.append(f"Stream sample #{idx} exceeds joint limits")
             break
@@ -370,7 +370,7 @@ def run_digital_twin_preflight(
         min_collision_dist_mm=min_col_dist_m * 1000.0,
         max_joint_step_rad=max_step_rad,
         waypoint_count=total_wps,
-        shadow_stream_rad=shadow_stream,
+        planned_trajectory_rad=planned_trajectory,
         cycles=cycles,
         failures=tuple(failures),
     )
@@ -432,7 +432,7 @@ def replan_single_cup_cycle(
         q_full[:6] = np.asarray(q_start, dtype=np.float64).reshape(6)
         q_app, ok = sim_robot.solve_tcp(approach, grasp_quat, q_init=q_full)
         if not ok:
-            raise SafetyGateError(f"IK did not converge for the refined approach pose {approach}")
+            raise SafetyError(f"IK did not converge for the refined approach pose {approach}")
         grasp_wps = solve_cartesian_segment(sim_robot, q_app[:6], grasp, grasp_quat, steps=30)
         new_approach = [np.asarray(q_app[:6], dtype=np.float64).copy()] + grasp_wps
 
@@ -458,16 +458,14 @@ def replan_single_cup_cycle(
     fk_data = mujoco.MjData(fk_model)
     for idx_s, q_s in enumerate(full_check):
         if np.any(q_s < checker.q_lo - 1e-6) or np.any(q_s > checker.q_hi + 1e-6):
-            raise SafetyGateError(f"Replanned sample #{idx_s} exceeds joint limits")
+            raise SafetyError(f"Replanned sample #{idx_s} exceeds joint limits")
         if checker.in_collision(q_s):
-            raise SafetyGateError(f"Replanned sample #{idx_s} is in collision")
+            raise SafetyError(f"Replanned sample #{idx_s} is in collision")
         fk_data.qpos[:6] = q_s
         mujoco.mj_forward(fk_model, fk_data)
         t_bc = flange_pose(fk_model, fk_data) @ x_flange_cam
         if float(t_bc[2, 3]) - table_z < MIN_CAMERA_TABLE_CLEARANCE_M:
-            raise SafetyGateError(
-                "Replanned trajectory brings the wrist camera too close to the table"
-            )
+            raise SafetyError("Replanned trajectory brings the wrist camera too close to the table")
 
     return task.CupCycleWaypoints(
         cup_name=base_cycle.cup_name,
@@ -511,7 +509,7 @@ def run_sim2real_pipeline(
     )
     camera_context["camera"]["scene_xml"] = str(active_scene)
     handeye_data = load_handeye_calibration(handeye_path)
-    result_payload: dict[str, Any] = {
+    report_data: dict[str, Any] = {
         "mode": mode,
         "ok": False,
         "completed": False,
@@ -520,7 +518,7 @@ def run_sim2real_pipeline(
     calib = load_kinematics_calibration(calibration_path, robot="xarm6")
 
     with (
-        pipeline_error_report(report_path, result_payload),
+        pipeline_error_report(report_path, report_data),
         XArmRobot(
             ip,
             robot="xarm6",
@@ -531,7 +529,7 @@ def run_sim2real_pipeline(
         ) as robot,
     ):
         tcp_check = verify_controller_tcp_offset_and_fk(robot)
-        result_payload["controller_tcp_check"] = tcp_check
+        report_data["controller_tcp_check"] = tcp_check
         print(
             f"[Kinematics] SDK tcp_offset={tcp_check['tcp_offset_mm_rad']} (mm, rad), "
             f"FK flange error={tcp_check['fk_flange_pos_error_mm']:.3f} mm / "
@@ -603,7 +601,7 @@ def run_sim2real_pipeline(
             )
 
             # Step 2: Run full multi-cup physics rollout in MuJoCo digital twin
-            twin_report = run_digital_twin_preflight(
+            twin_report = run_digital_twin_check(
                 cup_poses,
                 target_xy,
                 q_init=q_obs,
@@ -612,18 +610,16 @@ def run_sim2real_pipeline(
                 scene_path=active_scene,
                 headless=headless,
             )
-            result_payload["digital_twin"] = twin_report.as_dict()
+            report_data["digital_twin"] = twin_report.as_dict()
             if not twin_report.ok:
                 reason_str = "; ".join(twin_report.failures)
-                raise SafetyGateError(
-                    f"Digital-twin preflight failed; hardware blocked: {reason_str}"
-                )
+                raise SafetyError(f"Digital-twin check failed; hardware blocked: {reason_str}")
 
             steps_str = ", ".join(
                 f"{s:.1f} mm" for s in twin_report.metrics.get("nested_steps_mm", [])
             )
             print(
-                f"[Preflight] Passed ({num_cups} cups): "
+                f"[Digital-Twin] Passed ({num_cups} cups): "
                 f"placement error={twin_report.metrics['error_mm']:.2f} mm, "
                 f"coaxial error={twin_report.metrics['coaxial_error_mm']:.2f} mm, "
                 f"nesting steps=[{steps_str}], "
@@ -632,19 +628,7 @@ def run_sim2real_pipeline(
                 flush=True,
             )
 
-            prog_hash = stream_sha256(twin_report.shadow_stream_rad)
-            cfg_hash = config_sha256(
-                {
-                    "num_cups": num_cups,
-                    "cup_poses": [c.as_dict() for c in cup_poses],
-                    "target_xy": target_xy.tolist(),
-                    "calibration_sha256": calib.sha256,
-                    "tcp_offset_mm_rad": tcp_check["tcp_offset_mm_rad"],
-                    **camera_context,
-                }
-            )
-
-            result_payload.update(
+            report_data.update(
                 {
                     "mode": mode,
                     "robot": "xarm6",
@@ -653,8 +637,6 @@ def run_sim2real_pipeline(
                     "serial_number": robot.serial_number,
                     "calibration_sha256": calib.sha256,
                     **camera_context,
-                    "config_sha256": cfg_hash,
-                    "program_sha256": prog_hash,
                     "digital_twin": twin_report.as_dict(),
                     "ok": True,
                     "success": True,
@@ -663,8 +645,8 @@ def run_sim2real_pipeline(
             )
 
             if mode == "dry-run":
-                write_json_report(report_path, result_payload)
-                return result_payload
+                write_json_report(report_path, report_data)
+                return report_data
 
             checker = make_stack_collision_checker(
                 active_scene, calibration=calib, handeye=handeye_data
@@ -674,46 +656,42 @@ def run_sim2real_pipeline(
                     "[SDK-Sim] Replaying in the controller simulation (arm stays still) ...",
                     flush=True,
                 )
-                evidence = run_sdk_simulation(
+                sim_result = run_sdk_simulation(
                     robot._arm,
                     robot="xarm6",
                     calibration=calib,
-                    shadow_joint_stream_rad=twin_report.shadow_stream_rad,
+                    planned_trajectory_rad=twin_report.planned_trajectory_rad,
                     checker=checker,
-                    preflight_ok=twin_report.ok,
+                    trajectory_ok=twin_report.ok,
                     cycles=cycles,
-                    config_sha256=cfg_hash,
-                    program_sha256=prog_hash,
                     step_dt_s=0.015,
                 )
-                ok = bool(twin_report.ok and evidence.passed)
-                result_payload["sdk_sim"] = evidence.as_dict()
-                result_payload["ok"] = ok
-                result_payload["success"] = ok
-                write_json_report(report_path, result_payload)
+                ok = bool(twin_report.ok and sim_result.passed)
+                report_data["sdk_sim"] = sim_result.as_dict()
+                report_data["ok"] = ok
+                report_data["success"] = ok
+                write_json_report(report_path, report_data)
                 if not ok:
-                    raise SafetyGateError(f"sdk-sim check failed: {evidence.failures}")
+                    raise SafetyError(f"sdk-sim check failed: {sim_result.failures}")
                 print(
-                    f"[SDK-Sim] Passed: samples={evidence.samples}, "
-                    f"max joint error={evidence.max_joint_error_rad * 1000:.3f} mrad, "
-                    f"physical drift={evidence.physical_joint_drift_rad * 1000:.4f} mrad",
+                    f"[SDK-Sim] Passed: samples={sim_result.samples}, "
+                    f"max joint error={sim_result.max_joint_error_rad * 1000:.3f} mrad, "
+                    f"physical drift={sim_result.physical_joint_drift_rad * 1000:.4f} mrad",
                     flush=True,
                 )
-                return result_payload
+                return report_data
 
-            # Step 3: Real hardware execution (requires --confirm-real and MotionApproval)
-            approval = authorize_real_motion(
+            # Step 3: Real hardware execution (requires --confirm-real; valid for one cycle)
+            verified_motion = verify_real_motion(
                 robot._arm,
                 robot="xarm6",
                 calibration=calib,
-                preflight_ok=twin_report.ok,
+                trajectory_ok=twin_report.ok,
                 confirm_real=bool(confirm_real),
                 cycles=cycles,
-                config_sha256=cfg_hash,
-                program_sha256=prog_hash,
             )
-            robot.unlock_motion(approval)
-            result_payload.update(confirm_real=True, completed=False)
+            robot.unlock_motion(verified_motion)
+            report_data.update(confirm_real=True, completed=False)
             print(
                 f"[Real] Motion unlocked for one cycle; stacking {num_cups} cups ...",
                 flush=True,
@@ -803,7 +781,7 @@ def run_sim2real_pipeline(
                         )
                         stream_waypoints_on_real(robot, [q_obs], soft_landing=True)
                         q_end_abort = robot.get_joint_positions()
-                        result_payload.update(
+                        report_data.update(
                             confirm_real=True,
                             aborted=True,
                             aborted_missing_cup=True,
@@ -817,8 +795,8 @@ def run_sim2real_pipeline(
                             success=False,
                             completed=False,
                         )
-                        write_json_report(report_path, result_payload)
-                        return result_payload
+                        write_json_report(report_path, report_data)
+                        return report_data
 
                     delta_xy_mm = float(
                         np.linalg.norm(
@@ -913,7 +891,7 @@ def run_sim2real_pipeline(
                         soft_landing=True,
                     )
                     q_end_abort = robot.get_joint_positions()
-                    result_payload.update(
+                    report_data.update(
                         confirm_real=True,
                         aborted=True,
                         aborted_empty_grasp=True,
@@ -926,8 +904,8 @@ def run_sim2real_pipeline(
                         success=False,
                         completed=False,
                     )
-                    write_json_report(report_path, result_payload)
-                    return result_payload
+                    write_json_report(report_path, report_data)
+                    return report_data
 
                 place_tag = "5/5" if use_closed_loop_cam else "3/4"
                 print(
@@ -1067,7 +1045,7 @@ def run_sim2real_pipeline(
                     stream_waypoints_on_real(robot, [q_obs], soft_landing=False)
                     q_final = robot.get_joint_positions()
                     final_err_rad = float(np.max(np.abs(q_final - q_obs)))
-                result_payload["post_stack_verification"] = post_check.as_dict()
+                report_data["post_stack_verification"] = post_check.as_dict()
                 post_ok = bool(post_check.ok)
                 status_tag = "PASS" if post_ok else f"FAIL ({post_check.reason})"
                 print(
@@ -1079,7 +1057,7 @@ def run_sim2real_pipeline(
                 )
 
             overall_ok = bool(final_err_rad < 0.08 and post_ok)
-            result_payload.update(
+            report_data.update(
                 confirm_real=True,
                 completed=True,
                 commanded_grasp_gap_mm=grasp_gap_mm,
@@ -1089,11 +1067,11 @@ def run_sim2real_pipeline(
                 ok=overall_ok,
                 success=overall_ok,
             )
-            write_json_report(report_path, result_payload)
+            write_json_report(report_path, report_data)
             if not post_ok:
-                raise SafetyGateError(
+                raise SafetyError(
                     "Post-stack verification failed: "
-                    f"{result_payload['post_stack_verification']['reason']}"
+                    f"{report_data['post_stack_verification']['reason']}"
                 )
             gaps_str = ", ".join(f"{g:.1f} mm" for g in measured_grasp_gaps_mm)
             print(
@@ -1101,7 +1079,7 @@ def run_sim2real_pipeline(
                 f"return joint error={final_err_rad * 1000:.2f} mrad",
                 flush=True,
             )
-            return result_payload
+            return report_data
         finally:
             if cam_stream is not None:
                 cam_stream.close()

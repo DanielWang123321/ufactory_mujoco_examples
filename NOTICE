@@ -11,7 +11,7 @@ The following third-party material is used or referenced:
    Used as a sibling checkout (or installed package, not redistributed here): xArm 6, Gripper G2,
    camera_stand, and depth camera (D405, D435, Gemini 305, ZED X Nano) atomic MJCF models and meshes
    assembled at runtime via ``ufactory_mujoco.compose``, kinematic calibration, inverse kinematics,
-   collision checking, trajectory planning, and Sim-to-Real safety gates.
+   collision checking, trajectory planning, and Sim-to-Real safety checks.
 
 2. camera_tool - https://github.com/DanielWang123321/camera_tool
    License: MIT (Copyright (c) 2026 UFACTORY Camera Calibration Contributors)

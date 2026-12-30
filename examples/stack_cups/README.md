@@ -52,6 +52,6 @@ Cup-to-cup contacts use low friction (0.08 < tan 7.1°, the cone half-angle), so
 | :--- | :--- |
 | `stack_cups.py` | `StackCupRobot`, `run_stack_cups`, CLI |
 | `perception.py` | `detect_sideways_cups`, `detect_single_cup_near`, `verify_stacked_cups`, overlays |
-| `sim2real.py` | digital-twin preflight, sdk-sim, real execution |
+| `sim2real.py` | digital-twin check, sdk-sim, real execution |
 | `scene.xml` | xArm 6 + G2, table, three paper cups |
 | `test_stack_cups.py` | `pytest examples/stack_cups` |

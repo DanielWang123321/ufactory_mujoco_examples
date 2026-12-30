@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, UFACTORY Inc.
-"""Sim-to-Real pipeline for screw_nut: perception, digital-twin preflight, and hardware execution.
+"""Sim-to-Real pipeline for screw_nut: perception, digital-twin check, and hardware execution.
 
 Modes: ``dry-run`` (camera + digital twin, no motion), ``sdk-sim`` (xArm controller simulation),
 ``real`` (one cycle on hardware, requires ``--confirm-real``). In ``real`` mode with camera
@@ -23,11 +23,10 @@ from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_c
 from ufactory_mujoco.kinematics import solve_ik
 from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import (
-    SafetyGateError,
-    authorize_real_motion,
+    SafetyError,
     enforce_single_cycle,
     run_sdk_simulation,
-    stream_sha256,
+    verify_real_motion,
 )
 from ufactory_mujoco.xarm_robot import XArmRobot
 
@@ -46,7 +45,6 @@ from common.paths import (
 )
 from common.sim2real import (
     camera_run_context,
-    config_sha256,
     flange_pose,
     make_collision_checker,
     pipeline_error_report,
@@ -114,7 +112,7 @@ class ScrewNutTwinReport:
     min_collision_dist_mm: float
     max_joint_step_rad: float
     waypoint_count: int
-    shadow_stream_rad: np.ndarray
+    planned_trajectory_rad: np.ndarray
     waypoints: task.ScrewNutWaypoints
     failures: tuple[str, ...] = ()
 
@@ -129,7 +127,7 @@ class ScrewNutTwinReport:
             "min_collision_dist_mm": float(self.min_collision_dist_mm),
             "max_joint_step_rad": float(self.max_joint_step_rad),
             "waypoint_count": int(self.waypoint_count),
-            "shadow_samples": len(self.shadow_stream_rad),
+            "trajectory_samples": len(self.planned_trajectory_rad),
             "failures": list(self.failures),
         }
 
@@ -227,18 +225,18 @@ def shift_waypoints_z(
         q_seed[:6] = q6
         q_sol, ok = solve_ik(model, data, site_name, target_pos, quat0, q_init=q_seed)
         if not ok:
-            raise SafetyGateError(f"IK did not converge for the Z-shifted waypoint {target_pos}")
+            raise SafetyError(f"IK did not converge for the Z-shifted waypoint {target_pos}")
         q_new = np.asarray(q_sol[:6], dtype=np.float64).copy()
         q_new[5] = float(q6[5])
         if np.any(q_new < checker.q_lo - 1e-6) or np.any(q_new > checker.q_hi + 1e-6):
-            raise SafetyGateError("Z-shifted waypoint exceeds the joint limits")
+            raise SafetyError("Z-shifted waypoint exceeds the joint limits")
         if checker.in_collision(q_new):
-            raise SafetyGateError("Z-shifted waypoint is in collision")
+            raise SafetyError("Z-shifted waypoint is in collision")
         shifted.append(q_new)
     return shifted
 
 
-def build_shadow_stream(
+def build_planned_trajectory(
     q_init: np.ndarray,
     waypoints: task.ScrewNutWaypoints,
     *,
@@ -325,11 +323,11 @@ def _checked_camera_stream(
     stream = interpolate_waypoint_chain(q_start, [q_target], soft_landing=True)
     _, _, _, failures = _validate_joint_stream(checker, stream, x_flange_cam, table_z_m=table_z_m)
     if failures:
-        raise SafetyGateError(f"Camera move rejected by safety check: {'; '.join(failures)}")
+        raise SafetyError(f"Camera move rejected by safety check: {'; '.join(failures)}")
     return stream
 
 
-def run_digital_twin_preflight(
+def run_digital_twin_check(
     nut_pose: NutPoseEstimate,
     screw_pose: ScrewPoseEstimate,
     *,
@@ -386,17 +384,17 @@ def run_digital_twin_preflight(
                 q_init=q_start,
                 recorded_waypoints=recorded_wps,
             )
-        except Exception as exc:  # noqa: BLE001 - reported as a preflight failure
+        except Exception as exc:  # noqa: BLE001 - reported as a digital-twin failure
             failures.append(f"digital-twin rollout failed: {exc}")
 
     if not failures:
         ret_q = q_start if q_return is None else np.asarray(q_return, dtype=np.float64).reshape(6)
         recorded_wps.retreat_waypoints.append(ret_q.copy())
 
-    shadow_stream = build_shadow_stream(q_start, recorded_wps)
+    planned_trajectory = build_planned_trajectory(q_start, recorded_wps)
     min_cam_z_m, min_col_dist_m, max_step_rad, stream_failures = _validate_joint_stream(
         checker,
-        shadow_stream,
+        planned_trajectory,
         x_flange_cam,
         table_z_m=table_z_ref,
         initial_min_cam_z_m=min_cam_z_m,
@@ -420,7 +418,7 @@ def run_digital_twin_preflight(
         min_collision_dist_mm=min_col_dist_m * 1000.0,
         max_joint_step_rad=max_step_rad,
         waypoint_count=total_wps,
-        shadow_stream_rad=shadow_stream,
+        planned_trajectory_rad=planned_trajectory,
         waypoints=recorded_wps,
         failures=tuple(failures),
     )
@@ -438,7 +436,7 @@ def replan_from_refined(
     scene_path: str | Path | None = None,
 ) -> ScrewNutTwinReport:
     """Re-run the (headless) twin from ``q_start`` with the look-down refined poses."""
-    report = run_digital_twin_preflight(
+    report = run_digital_twin_check(
         refined_nut,
         refined_screw,
         thread_turns=thread_turns,
@@ -450,7 +448,7 @@ def replan_from_refined(
         headless=True,
     )
     if not report.ok:
-        raise SafetyGateError(
+        raise SafetyError(
             f"Replanning after look-down refinement failed: {'; '.join(report.failures)}"
         )
     return report
@@ -489,7 +487,7 @@ def run_sim2real_pipeline(
     )
     camera_context["camera"]["scene_xml"] = str(active_scene)
     handeye_data = load_handeye_calibration(handeye_path)
-    result_payload: dict[str, Any] = {
+    report_data: dict[str, Any] = {
         "mode": mode,
         "ok": False,
         "completed": False,
@@ -498,7 +496,7 @@ def run_sim2real_pipeline(
     calib = load_kinematics_calibration(calibration_path, robot="xarm6")
 
     with (
-        pipeline_error_report(report_path, result_payload),
+        pipeline_error_report(report_path, report_data),
         XArmRobot(
             ip,
             robot="xarm6",
@@ -509,7 +507,7 @@ def run_sim2real_pipeline(
         ) as robot,
     ):
         tcp_check = verify_controller_tcp_offset_and_fk(robot)
-        result_payload["controller_tcp_check"] = tcp_check
+        report_data["controller_tcp_check"] = tcp_check
         print(
             f"[kinematics] SDK tcp_offset={tcp_check['tcp_offset_mm_rad']} (mm, rad), "
             f"FK flange error={tcp_check['fk_flange_pos_error_mm']:.3f} mm / "
@@ -564,7 +562,7 @@ def run_sim2real_pipeline(
                         handeye_yaml=handeye_path,
                         scene_path=active_scene,
                     )
-                    lift_stream = _checked_camera_stream(
+                    _checked_camera_stream(
                         q_obs,
                         q_overview,
                         calibration=calib,
@@ -572,28 +570,16 @@ def run_sim2real_pipeline(
                         table_z_m=0.0,
                         scene_path=active_scene,
                     )
-                    lift_prog_hash = stream_sha256(lift_stream)
-                    lift_cfg_hash = config_sha256(
-                        {
-                            "overview_target_xy": list(OVERVIEW_TARGET_XY),
-                            "overview_z_cam_m": float(overview_z),
-                            "calibration_sha256": calib.sha256,
-                            "tcp_offset_mm_rad": tcp_check["tcp_offset_mm_rad"],
-                            **camera_context,
-                        }
-                    )
-                    approval = authorize_real_motion(
+                    verified_motion = verify_real_motion(
                         robot._arm,
                         robot="xarm6",
                         calibration=calib,
-                        preflight_ok=True,
+                        trajectory_ok=True,
                         confirm_real=bool(confirm_real),
                         cycles=cycles,
-                        config_sha256=lift_cfg_hash,
-                        program_sha256=lift_prog_hash,
                     )
-                    robot.unlock_motion(approval)
-                    result_payload["overview_lift_sha256"] = lift_prog_hash
+                    robot.unlock_motion(verified_motion)
+                    report_data["lifted_to_overview"] = True
                     print(
                         f"[perception] camera z={z_cam_now * 1000:.1f} mm < "
                         f"{min_overview_z * 1000:.0f} mm; lifting to overview "
@@ -635,13 +621,13 @@ def run_sim2real_pipeline(
                 )
                 print(f"[perception] detection overlay: {vis_file}", flush=True)
 
-            # 2. Digital-twin preflight.
+            # 2. Digital-twin check.
             print(
-                f"[preflight] digital twin ({'headless' if headless else 'viewer'}, "
+                f"[digital-twin] rollout ({'headless' if headless else 'viewer'}, "
                 f"{thread_turns:.2f} turns) ...",
                 flush=True,
             )
-            twin_report = run_digital_twin_preflight(
+            twin_report = run_digital_twin_check(
                 nut_est,
                 screw_est,
                 thread_turns=thread_turns,
@@ -652,14 +638,14 @@ def run_sim2real_pipeline(
                 scene_path=active_scene,
                 headless=headless,
             )
-            result_payload["digital_twin"] = twin_report.as_dict()
+            report_data["digital_twin"] = twin_report.as_dict()
             if not twin_report.ok:
-                raise SafetyGateError(
-                    f"Digital-twin preflight failed; hardware motion blocked: "
+                raise SafetyError(
+                    f"Digital-twin check failed; hardware motion blocked: "
                     f"{'; '.join(twin_report.failures)}"
                 )
             print(
-                f"[preflight] passed: {twin_report.metrics['stroke_count']} strokes "
+                f"[digital-twin] passed: {twin_report.metrics['stroke_count']} strokes "
                 f"({twin_report.metrics['rotated_deg']:.1f} deg), "
                 f"nut height={twin_report.metrics['nut_z_mm']:.2f} mm, "
                 f"XY error={twin_report.metrics['xy_error_mm']:.2f} mm, "
@@ -668,18 +654,7 @@ def run_sim2real_pipeline(
                 flush=True,
             )
 
-            prog_hash = stream_sha256(twin_report.shadow_stream_rad)
-            cfg_hash = config_sha256(
-                {
-                    "nut_pose": nut_est.as_dict(),
-                    "screw_pose": screw_est.as_dict(),
-                    "thread_turns": float(thread_turns),
-                    "calibration_sha256": calib.sha256,
-                    "tcp_offset_mm_rad": tcp_check["tcp_offset_mm_rad"],
-                    **camera_context,
-                }
-            )
-            result_payload.update(
+            report_data.update(
                 {
                     "mode": mode,
                     "robot": "xarm6",
@@ -688,8 +663,6 @@ def run_sim2real_pipeline(
                     "serial_number": robot.serial_number,
                     "calibration_sha256": calib.sha256,
                     **camera_context,
-                    "config_sha256": cfg_hash,
-                    "program_sha256": prog_hash,
                     "digital_twin": twin_report.as_dict(),
                     "ok": True,
                     "success": True,
@@ -698,8 +671,8 @@ def run_sim2real_pipeline(
             )
 
             if mode == "dry-run":
-                write_json_report(report_path, result_payload)
-                return result_payload
+                write_json_report(report_path, report_data)
+                return report_data
 
             # 3. Controller simulation (sdk-sim): the arm does not move.
             checker = make_screw_nut_collision_checker(
@@ -709,39 +682,37 @@ def run_sim2real_pipeline(
                 print(
                     "[sdk-sim] replaying the stream in controller simulation mode ...", flush=True
                 )
-                evidence = run_sdk_simulation(
+                sim_result = run_sdk_simulation(
                     robot._arm,
                     robot="xarm6",
                     calibration=calib,
-                    shadow_joint_stream_rad=twin_report.shadow_stream_rad,
+                    planned_trajectory_rad=twin_report.planned_trajectory_rad,
                     checker=checker,
-                    preflight_ok=twin_report.ok,
+                    trajectory_ok=twin_report.ok,
                     cycles=cycles,
-                    config_sha256=cfg_hash,
-                    program_sha256=prog_hash,
                     step_dt_s=0.015,
                 )
-                ok = bool(twin_report.ok and evidence.passed)
-                result_payload.update(sdk_sim=evidence.as_dict(), ok=ok, success=ok)
-                write_json_report(report_path, result_payload)
+                ok = bool(twin_report.ok and sim_result.passed)
+                report_data.update(sdk_sim=sim_result.as_dict(), ok=ok, success=ok)
+                write_json_report(report_path, report_data)
                 if not ok:
-                    raise SafetyGateError(f"sdk-sim check failed: {evidence.failures}")
+                    raise SafetyError(f"sdk-sim check failed: {sim_result.failures}")
                 print(
-                    f"[sdk-sim] passed: {evidence.samples} samples, "
-                    f"max joint error={evidence.max_joint_error_rad * 1000:.3f} mrad, "
-                    f"physical drift={evidence.physical_joint_drift_rad * 1000:.4f} mrad",
+                    f"[sdk-sim] passed: {sim_result.samples} samples, "
+                    f"max joint error={sim_result.max_joint_error_rad * 1000:.3f} mrad, "
+                    f"physical drift={sim_result.physical_joint_drift_rad * 1000:.4f} mrad",
                     flush=True,
                 )
-                return result_payload
+                return report_data
 
-            # 4. Real execution with look-down refinement and gripper-gap gates.
+            # 4. Real execution with look-down refinement and gripper-gap checks.
             handed_off_to_real = True
             return _execute_real(
                 robot,
                 calib=calib,
                 checker=checker,
                 twin_report=twin_report,
-                result_payload=result_payload,
+                report_data=report_data,
                 nut_est=nut_est,
                 screw_est=screw_est,
                 use_lookdown=nut_pose_override is None or screw_xy_override is None,
@@ -754,8 +725,6 @@ def run_sim2real_pipeline(
                 handeye_path=handeye_path,
                 confirm_real=confirm_real,
                 cycles=cycles,
-                cfg_hash=cfg_hash,
-                prog_hash=prog_hash,
                 post_verify=post_verify,
                 save_vis_path=save_vis_path,
                 save_after_vis_path=save_after_vis_path,
@@ -779,7 +748,7 @@ def run_sim2real_pipeline(
             raise
         finally:
             if mode == "real" and report_path:
-                write_json_report(report_path, result_payload)
+                write_json_report(report_path, report_data)
             if cam_stream is not None:
                 cam_stream.close()
 
@@ -788,14 +757,14 @@ def _abort_to_start(
     robot: XArmRobot,
     path: list[np.ndarray],
     q_obs: np.ndarray,
-    result_payload: dict[str, Any],
+    report_data: dict[str, Any],
     report_path: str | Path | None,
     **fields: Any,
 ) -> dict[str, Any]:
     """Move back to the start pose and record an aborted (but safe) run."""
     stream_waypoints_on_real(robot, path, soft_landing=True)
     q_end = robot.get_joint_positions()
-    result_payload.update(
+    report_data.update(
         confirm_real=True,
         aborted=True,
         final_joint_error_rad=float(np.max(np.abs(q_end - q_obs))),
@@ -804,8 +773,8 @@ def _abort_to_start(
         completed=False,
         **fields,
     )
-    write_json_report(report_path, result_payload)
-    return result_payload
+    write_json_report(report_path, report_data)
+    return report_data
 
 
 def _execute_real(
@@ -814,7 +783,7 @@ def _execute_real(
     calib: KinematicsCalibration,
     checker: CollisionChecker,
     twin_report: ScrewNutTwinReport,
-    result_payload: dict[str, Any],
+    report_data: dict[str, Any],
     nut_est: NutPoseEstimate,
     screw_est: ScrewPoseEstimate,
     use_lookdown: bool,
@@ -827,8 +796,6 @@ def _execute_real(
     handeye_path: str | Path,
     confirm_real: bool,
     cycles: int,
-    cfg_hash: str,
-    prog_hash: str,
     post_verify: bool,
     save_vis_path: str | Path | None,
     save_after_vis_path: str | Path | None,
@@ -867,20 +834,18 @@ def _execute_real(
         return bgr, depth, t_bf, frame_meta
 
     if not getattr(robot, "motion_unlocked", False):
-        approval = authorize_real_motion(
+        verified_motion = verify_real_motion(
             robot._arm,
             robot="xarm6",
             calibration=calib,
-            preflight_ok=twin_report.ok,
+            trajectory_ok=twin_report.ok,
             confirm_real=bool(confirm_real),
             cycles=cycles,
-            config_sha256=cfg_hash,
-            program_sha256=prog_hash,
         )
-        robot.unlock_motion(approval)
+        robot.unlock_motion(verified_motion)
     elif not (twin_report.ok and confirm_real and cycles == 1):
-        raise SafetyGateError("Real motion safety gate failed")
-    result_payload.update(confirm_real=True, completed=False, execution_log=str(exec_log_path))
+        raise SafetyError("Real motion safety check failed")
+    report_data.update(confirm_real=True, completed=False, execution_log=str(exec_log_path))
     log("[real] motion unlocked for one cycle")
 
     init_open_gap_mm = set_gap(REAL_PRE_GRASP_GAP_MM, REAL_OPEN_SPEED_PCT, REAL_OPEN_FORCE_PCT, 0.0)
@@ -935,7 +900,7 @@ def _execute_real(
                     robot,
                     [q_obs],
                     q_obs,
-                    result_payload,
+                    report_data,
                     report_path,
                     aborted_missing_nut=True,
                     abort_reason=str(nut_dbg.get("reason", "missing_nut")),
@@ -983,7 +948,7 @@ def _execute_real(
                     robot,
                     [q_obs],
                     q_obs,
-                    result_payload,
+                    report_data,
                     report_path,
                     aborted_missing_screw=True,
                     abort_reason=str(screw_dbg.get("reason", "missing_screw")),
@@ -1044,7 +1009,7 @@ def _execute_real(
     measured_gaps_mm = [float(meas_gap_mm)]
     measured_open_gaps_mm: list[float] = [float(init_open_gap_mm)]
     stroke_logs: list[dict[str, Any]] = []
-    result_payload.update(
+    report_data.update(
         measured_grasp_gaps_mm=measured_gaps_mm,
         measured_open_gaps_mm=measured_open_gaps_mm,
         stroke_logs=stroke_logs,
@@ -1061,7 +1026,7 @@ def _execute_real(
             robot,
             [active_wps.approach_waypoints[0], q_obs],
             q_obs,
-            result_payload,
+            report_data,
             report_path,
             aborted_empty_grasp=True,
             abort_reason="empty_grasp_nut",
@@ -1187,7 +1152,7 @@ def _execute_real(
         entry["open_gap_mm"] = round(float(open_gap_mm), 2)
         if open_gap_mm < MIN_VALID_NUT_OPEN_GAP_MM:
             stroke_logs.append(entry)
-            raise SafetyGateError(
+            raise SafetyError(
                 f"Stroke {s_idx + 1}: gripper opened only {open_gap_mm:.1f} mm "
                 f"(< {MIN_VALID_NUT_OPEN_GAP_MM:.1f} mm); rewind blocked so the nut is not loosened"
             )
@@ -1261,7 +1226,7 @@ def _execute_real(
                 robot,
                 [q_up_abort, q_obs],
                 q_obs,
-                result_payload,
+                report_data,
                 report_path,
                 aborted_lost_nut=True,
                 abort_reason=f"lost_nut_stroke_{s_idx + 1}",
@@ -1280,7 +1245,7 @@ def _execute_real(
     stream_waypoints_on_real(robot, retreat_chain, soft_landing=False)
     final_err_rad = float(np.max(np.abs(robot.get_joint_positions() - q_obs)))
 
-    result_payload.update(
+    report_data.update(
         confirm_real=True,
         measured_grasp_gaps_mm=measured_gaps_mm,
         measured_open_gaps_mm=measured_open_gaps_mm,
@@ -1336,7 +1301,7 @@ def _execute_real(
                     after_bgr, post_check, after_dbg, save_after_vis_path
                 )
                 log(f"[verify] overlay: {after_file}")
-            result_payload["post_thread_verification"] = post_check.as_dict()
+            report_data["post_thread_verification"] = post_check.as_dict()
             post_ok = bool(post_check.ok)
             log(
                 f"[verify] {'passed' if post_ok else f'failed ({post_check.reason})'}: "
@@ -1356,17 +1321,17 @@ def _execute_real(
                 stream_waypoints_on_real(robot, [q_obs], soft_landing=False)
             finally:
                 final_err_rad = float(np.max(np.abs(robot.get_joint_positions() - q_obs)))
-                result_payload["final_joint_error_rad"] = final_err_rad
+                report_data["final_joint_error_rad"] = final_err_rad
 
     overall_ok = bool(final_err_rad < 0.08 and post_ok)
-    result_payload.update(
+    report_data.update(
         ok=overall_ok,
         success=overall_ok,
         completed=True,
     )
-    write_json_report(report_path, result_payload)
+    write_json_report(report_path, report_data)
     if not post_ok:
-        raise SafetyGateError(
-            f"Post-threading check failed: {result_payload['post_thread_verification']['reason']}"
+        raise SafetyError(
+            f"Post-threading check failed: {report_data['post_thread_verification']['reason']}"
         )
-    return result_payload
+    return report_data

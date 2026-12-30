@@ -12,7 +12,7 @@ import pytest
 import yaml
 from ufactory_mujoco.calibration import load_kinematics_calibration
 from ufactory_mujoco.grippers import bodies_in_contact
-from ufactory_mujoco.safety import SafetyGateError, enforce_single_cycle
+from ufactory_mujoco.safety import SafetyError, enforce_single_cycle
 
 from common.motion import interpolate_waypoint_chain
 from common.paths import SAMPLE_CALIBRATION_YAML, SAMPLE_HANDEYE_YAML
@@ -163,9 +163,9 @@ def test_config_and_cli_options(tmp_path, monkeypatch):
     assert demo.main(["--config", str(cfg_file)]) == 0
     assert observed_viewer == [False]
     assert report_file.is_file()
-    payload = json.loads(report_file.read_text(encoding="utf-8"))
-    assert payload["ok"] is True
-    assert payload["num_cups"] == 2
+    report_data = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report_data["ok"] is True
+    assert report_data["num_cups"] == 2
 
 
 def test_perception_manual_multi_cup_validation():
@@ -278,7 +278,7 @@ def test_perception_detects_multiple_sideways_cups_from_synthetic_rgbd(tmp_path)
     assert vis_path.is_file()
 
 
-def test_sim2real_target_selection_and_safety_gates():
+def test_sim2real_target_selection_and_safety_checks():
     cups = perception.pose_estimates_from_manual(
         [0.568, -0.168, -142.2, 0.503, 0.081, -61.0],
         num_cups=2,
@@ -296,11 +296,11 @@ def test_sim2real_target_selection_and_safety_gates():
     assert sim2real._min_distance_to_cups(chosen_central, central_cups) >= 0.110
 
     # Explicit target too close to one of the cups must fail closed
-    with pytest.raises(SafetyGateError, match="too close to a cup"):
+    with pytest.raises(SafetyError, match="too close to a cup"):
         sim2real.select_safe_stack_target_xy(cups, requested_target_xy=(0.52, -0.18))
 
     # Multi-cycle hardware request must fail closed
-    with pytest.raises(SafetyGateError, match="single-cycle"):
+    with pytest.raises(SafetyError, match="single-cycle"):
         enforce_single_cycle(2, "real")
 
 
@@ -389,7 +389,7 @@ def test_trajectory_smooth_deceleration_and_continuity():
         num_cups=2,
     )
     q_obs = np.array([0.0, -0.55, -0.35, 0.0, 0.90, 0.0], dtype=np.float64)
-    report = sim2real.run_digital_twin_preflight(
+    report = sim2real.run_digital_twin_check(
         cups,
         np.array([0.36, -0.06], dtype=np.float64),
         q_init=q_obs,
@@ -397,7 +397,7 @@ def test_trajectory_smooth_deceleration_and_continuity():
         handeye_yaml=SAMPLE_HANDEYE_YAML,
         headless=True,
     )
-    assert report.ok, f"Digital twin preflight failed: {report.failures}"
+    assert report.ok, f"Digital twin check failed: {report.failures}"
 
     dt = 0.02
     q_cur = q_obs.copy()

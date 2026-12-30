@@ -15,7 +15,7 @@ import numpy as np
 import yaml
 from ufactory_mujoco.calibration import KinematicsCalibration
 from ufactory_mujoco.kinematics import solve_ik
-from ufactory_mujoco.safety import SafetyGateError
+from ufactory_mujoco.safety import SafetyError
 
 from common.camera import (  # noqa: F401  # re-exported for the examples
     DEFAULT_CAMERA_FPS,
@@ -182,9 +182,9 @@ def _infer_camera_type(camera_cfg: dict[str, Any] | None) -> str | None:
     if explicit in ("realsense", "orbbec"):
         return str(explicit)
     name = str(camera_cfg.get("name", "")).lower()
-    if any(token in name for token in ("realsense", "d435", "d405")):
+    if any(keyword in name for keyword in ("realsense", "d435", "d405")):
         return "realsense"
-    if any(token in name for token in ("orbbec", "gemini")):
+    if any(keyword in name for keyword in ("orbbec", "gemini")):
         return "orbbec"
     return None
 
@@ -345,7 +345,7 @@ def solve_camera_lookdown_q(
         q_init=q_full,
     )
     if not ok:
-        raise SafetyGateError("IK failed for the camera look-down reference pose")
+        raise SafetyError("IK failed for the camera look-down reference pose")
 
     data.qpos[:] = q_tmp
     mujoco.mj_forward(model, data)
@@ -358,10 +358,10 @@ def solve_camera_lookdown_q(
     )
     q_sol, ok = solve_ik(model, data, site_name, target_tcp, quat, q_init=q_tmp)
     if not ok:
-        raise SafetyGateError(
+        raise SafetyError(
             f"IK failed for the camera look-down pose above ({c_xy[0]:.3f}, {c_xy[1]:.3f})"
         )
     q6 = np.asarray(q_sol[:6], dtype=np.float64).copy()
     if checker.in_collision(q6):
-        raise SafetyGateError("Camera look-down pose is in collision")
+        raise SafetyError("Camera look-down pose is in collision")
     return q6

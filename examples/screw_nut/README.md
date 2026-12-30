@@ -59,7 +59,7 @@ The collision model of the screw has 12 helical ridges (2.4 mm pitch) and the nu
 | :--- | :--- |
 | `screw_nut.py` | `ScrewNutRobot`, `run_screw_nut`, CLI |
 | `perception.py` | `detect_nut_and_screw_overview`, `detect_nut_near`, `detect_screw_near`, `verify_threaded_nut` |
-| `sim2real.py` | digital-twin preflight, sdk-sim, real execution |
+| `sim2real.py` | digital-twin check, sdk-sim, real execution |
 | `scene.xml` | xArm 6 + G2, table, screw, nut |
 | `test_screw_nut_sim.py` | `pytest examples/screw_nut` |
 

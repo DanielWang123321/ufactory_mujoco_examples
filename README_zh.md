@@ -32,7 +32,7 @@
 
 ## 安装
 
-本仓库使用 [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco) 中的机器人模型、逆解、碰撞检测和安全门。将两个仓库克隆到同一目录：
+本仓库使用 [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco) 中的机器人模型、逆解、碰撞检测和安全检查。将两个仓库克隆到同一目录：
 
 ```bash
 mkdir workspace && cd workspace
@@ -79,7 +79,7 @@ python -m examples.pick_cup --mode dry-run --camera-type orbbec
 
 1. **标定文件**，放在 [`calibration/`](calibration/README_zh.md)：
    - `xarm6_kinematics.yaml`：用 `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/` 从 xArm 控制器导出的运动学标定；
-   - D435：[`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml)，本机 D435i 经 20 点 Bundle Adjustment 实测的法兰到彩色光学坐标系外参（配合控制器 Gripper G2 `tcp_offset = [0, 0, 172, 0, 0, 0]` 门禁校验）；更改支架前参阅[标定说明](calibration/README_zh.md)。
+   - D435：[`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml)，本机 D435i 经 20 点 Bundle Adjustment 实测的法兰到彩色光学坐标系外参（配合控制器 Gripper G2 `tcp_offset = [0, 0, 172, 0, 0, 0]` 参数校验）；更改支架前参阅[标定说明](calibration/README_zh.md)。
    - Gemini：`eye_in_hand.yaml`（格式见 [`eye_in_hand.example.yaml`](calibration/eye_in_hand.example.yaml)）。
 2. **机械臂 IP**：`config.yaml` 中的 `robot.ip` 或 `--ip`（默认 `192.168.1.60`）。
 3. **相机**：所选相机接 USB 3 接口。RealSense 按[官方 Linux 说明](https://github.com/realsenseai/librealsense/blob/master/doc/installation.md)配置 udev；Gemini 305 使用 `pyorbbecsdk2` 自带的规则：
@@ -90,7 +90,7 @@ python -m examples.pick_cup --mode dry-run --camera-type orbbec
 4. **场景与初始悬停位**：运行前将机械臂置于初始悬停 TCP 位姿：D435 推荐 `[300, 0, 400, 180, 0, 0]`，Gemini 为 `[300, 0, 300, 180, 0, 0]`（`[x_mm, y_mm, z_mm, roll_deg, pitch_deg, yaw_deg]`）以俯视工作区，每次任务结束后会自动退回该起始位姿。纸杯轮廓须完整进入感知视野，触及边界会拒绝检测；可提高观察位或调整杯位。感知算法针对绿色桌垫上的白色纸杯和金属零件调试，工作区为 X ∈ [0.20, 0.60] m、Y ∈ [−0.30, 0.22] m（机械臂基座坐标系）。
 
 > [!CAUTION]
-> `real` 模式会驱动机械臂运动。请确保急停按钮触手可及，先运行 `dry-run` 和 `sdk-sim`，并确认工作区无障碍。`--confirm-real` 只授权执行一个周期。
+> `real` 模式会驱动机械臂运动。请确保急停按钮触手可及，先运行 `dry-run` 和 `sdk-sim`，并确认工作区无障碍。`--confirm-real` 仅允许单周期执行。
 
 ## 目录结构
 

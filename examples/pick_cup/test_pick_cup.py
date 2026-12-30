@@ -8,7 +8,7 @@ import pytest
 import yaml
 from ufactory_mujoco.calibration import load_kinematics_calibration
 from ufactory_mujoco.grippers import bodies_in_contact
-from ufactory_mujoco.safety import SafetyGateError, enforce_single_cycle
+from ufactory_mujoco.safety import SafetyError, enforce_single_cycle
 
 from common.motion import interpolate_waypoint_chain
 from common.paths import DEFAULT_HANDEYE_YAML, SAMPLE_CALIBRATION_YAML
@@ -238,18 +238,18 @@ def test_sim_oblique_cup_pose_pick_and_place(tmp_path):
     assert report_file.is_file()
 
 
-def test_sim2real_safety_gates():
+def test_sim2real_safety_checks():
     est = perception.pose_estimate_from_manual(0.38, -0.18, 0.0)
     # Automatic target selection must switch to fallback when default overlaps cup
     chosen = sim2real.select_safe_target_xy(est)
     assert np.allclose(chosen, sim2real.FALLBACK_REAL_TARGET_XY)
 
     # Explicit target too close to cup must fail closed
-    with pytest.raises(SafetyGateError, match="too close"):
+    with pytest.raises(SafetyError, match="too close"):
         sim2real.select_safe_target_xy(est, requested_target_xy=(0.39, -0.17))
 
     # Multi-cycle hardware request must fail closed
-    with pytest.raises(SafetyGateError, match="single-cycle"):
+    with pytest.raises(SafetyError, match="single-cycle"):
         enforce_single_cycle(2, "real")
 
 
@@ -353,7 +353,7 @@ def test_pick_cup_trajectory_smooth_deceleration_and_soft_landing():
     calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
     cup_pose = perception.pose_estimate_from_manual(0.46, -0.07, 140.0)
     q_obs = np.array([0.0, -0.453, -0.517, 0.0, 0.970, 0.0], dtype=np.float64)
-    report = sim2real.run_digital_twin_preflight(
+    report = sim2real.run_digital_twin_check(
         cup_pose,
         np.array([0.38, -0.18], dtype=np.float64),
         q_init=q_obs,
@@ -361,7 +361,7 @@ def test_pick_cup_trajectory_smooth_deceleration_and_soft_landing():
         handeye_yaml=DEFAULT_HANDEYE_YAML,
         headless=True,
     )
-    assert report.ok, f"Digital twin preflight failed: {report.failures}"
+    assert report.ok, f"Digital twin check failed: {report.failures}"
 
     dt = 0.02
     q_cur = q_obs.copy()

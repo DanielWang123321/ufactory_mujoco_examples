@@ -11,7 +11,7 @@ import mujoco
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from ufactory_mujoco.kinematics import solve_ik_trajectory
-from ufactory_mujoco.safety import SafetyGateError
+from ufactory_mujoco.safety import SafetyError
 
 
 def smooth_progress_profile(steps: int, *, soft_landing: bool = True) -> np.ndarray:
@@ -227,7 +227,7 @@ def solve_cartesian_segment(
         q_start,
     )
     if not ok:
-        raise SafetyGateError(f"Cartesian segment IK did not converge: pos={pos_goal}")
+        raise SafetyError(f"Cartesian segment IK did not converge: pos={pos_goal}")
     return [np.asarray(q[:6], dtype=np.float64).copy() for q in q_traj]
 
 

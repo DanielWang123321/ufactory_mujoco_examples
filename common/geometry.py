@@ -43,8 +43,8 @@ def rotate_axis_up_quat(axis: np.ndarray, tool_quat: np.ndarray) -> np.ndarray:
     return result
 
 
-def canonical_quat(quat: np.ndarray) -> np.ndarray:
-    """Return the quaternion in MuJoCo's canonical ``mju_mat2Quat`` hemisphere."""
+def normalize_quat_sign(quat: np.ndarray) -> np.ndarray:
+    """Return the quaternion in MuJoCo's standard ``mju_mat2Quat`` hemisphere."""
     mat = np.empty(9, dtype=np.float64)
     out = np.empty(4, dtype=np.float64)
     mujoco.mju_quat2Mat(mat, np.asarray(quat, dtype=np.float64))

@@ -18,7 +18,7 @@ from ufactory_mujoco.compose import resolve_model_path
 from common.paths import BUILD_DIR
 
 DEFAULT_CAMERA_MODEL = "auto"
-CANONICAL_CAMERA_MODELS = (
+SUPPORTED_CAMERA_MODELS = (
     "d435",
     "gemini_305",
     "d405",
@@ -67,7 +67,7 @@ def resolve_camera_model(
     camera_type: str = "realsense",
     camera_model: str | None = DEFAULT_CAMERA_MODEL,
 ) -> str:
-    """Resolve ``camera.type`` and ``camera.model`` into a canonical model identifier."""
+    """Resolve ``camera.type`` and ``camera.model`` into a normalized model identifier."""
     if camera_model is not None and not isinstance(camera_model, str):
         raise ValueError(f"Unsupported camera model: {camera_model!r}")
     if not isinstance(camera_type, str):
@@ -75,17 +75,17 @@ def resolve_camera_model(
     raw = (DEFAULT_CAMERA_MODEL if camera_model is None else camera_model).strip().lower()
     if not raw:
         raw = DEFAULT_CAMERA_MODEL
-    canonical = _CAMERA_MODEL_ALIASES.get(raw, raw)
-    if canonical == DEFAULT_CAMERA_MODEL:
+    resolved = _CAMERA_MODEL_ALIASES.get(raw, raw)
+    if resolved == DEFAULT_CAMERA_MODEL:
         cam_type = camera_type.strip().lower()
         if cam_type not in _TYPE_TO_DEFAULT_MODEL:
             raise ValueError(f"Unsupported camera type: {camera_type!r}")
         return _TYPE_TO_DEFAULT_MODEL[cam_type]
-    if canonical not in CANONICAL_CAMERA_MODELS:
+    if resolved not in SUPPORTED_CAMERA_MODELS:
         raise ValueError(
             f"Unsupported camera model: {camera_model!r}; choose from {CAMERA_MODEL_CHOICES}"
         )
-    return canonical
+    return resolved
 
 
 def _write_if_changed(path: Path, content: str) -> None:
@@ -144,10 +144,10 @@ def _build_camera_stand_only_robot_xml() -> Path:
 
 def resolve_robot_xml_for_camera(resolved_model: str) -> Path:
     """Return a cached robot MJCF assembled via ``ufactory_mujoco.compose`` for ``resolved_model``."""
-    canonical = resolve_camera_model(camera_model=resolved_model)
-    if canonical == "camera_stand":
+    resolved = resolve_camera_model(camera_model=resolved_model)
+    if resolved == "camera_stand":
         return _build_camera_stand_only_robot_xml()
-    return _cached_upstream_robot_xml(_ROBOT_MODEL_NAME[canonical])
+    return _cached_upstream_robot_xml(_ROBOT_MODEL_NAME[resolved])
 
 
 def _ensure_assets_symlink(link_path: Path, target_dir: Path) -> None:
