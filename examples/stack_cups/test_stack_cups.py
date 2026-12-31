@@ -10,12 +10,12 @@ import mujoco
 import numpy as np
 import pytest
 import yaml
-from ufactory_mujoco.calibration import load_kinematics_calibration
+from _helpers import load_synthetic_calibration
 from ufactory_mujoco.grippers import bodies_in_contact
 from ufactory_mujoco.safety import SafetyError, enforce_single_cycle
 
 from common.motion import interpolate_waypoint_chain
-from common.paths import SAMPLE_CALIBRATION_YAML, SAMPLE_HANDEYE_YAML
+from common.paths import SAMPLE_HANDEYE_YAML
 from common.sim2real import flange_pose
 from examples.stack_cups import perception, sim2real
 from examples.stack_cups import stack_cups as demo
@@ -383,7 +383,7 @@ def test_trajectory_smooth_deceleration_and_continuity():
     assert sim2real.REAL_GRASP_FORCE_PCT == pytest.approx(5.0)
     assert sim2real.REAL_GRASP_SPEED_PCT == pytest.approx(10.0)
 
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     cups = perception.pose_estimates_from_manual(
         [0.5682, -0.1669, -142.19, 0.5026, 0.0815, -61.32],
         num_cups=2,
@@ -516,7 +516,7 @@ def test_detect_single_cup_near_present_and_missing(tmp_path):
 
 def test_solve_camera_lookdown_q_alignment():
     """Verify solve_camera_lookdown_q aligns the Eye-in-Hand camera optical center over target XY."""
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     handeye = perception.load_handeye_calibration(SAMPLE_HANDEYE_YAML)
     x_fc = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
     q_seed = np.array([0.0, -0.55, -0.35, 0.0, 0.90, 0.0], dtype=np.float64)

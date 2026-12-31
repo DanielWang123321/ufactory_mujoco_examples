@@ -10,17 +10,17 @@ import mujoco
 import numpy as np
 import pytest
 import yaml
+from _helpers import load_synthetic_calibration
 from scipy.spatial.transform import Rotation
 from ufactory_mujoco.calibration import (
     apply_calibration_to_model,
     flange_m_quat_to_tcp_mm_rpy,
-    load_kinematics_calibration,
 )
 from ufactory_mujoco.safety import SafetyError
 
 from common.camera_models import resolve_task_scene
 from common.cli import build_parser, resolve_run_options
-from common.paths import DEFAULT_HANDEYE_YAML, ORBBEC_HANDEYE_YAML, SAMPLE_CALIBRATION_YAML
+from common.paths import DEFAULT_HANDEYE_YAML, ORBBEC_HANDEYE_YAML
 from common.sim2real import (
     camera_run_context,
     flange_pose,
@@ -120,7 +120,7 @@ def test_migrated_handeye_matches_reference_euler_and_hash(tmp_path):
 def test_verify_controller_tcp_offset_and_fk_check():
     from examples.pick_cup import pick_cup as task
 
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(task.SCENE)))
     data = mujoco.MjData(model)
     apply_calibration_to_model(model, calib, data)
@@ -143,17 +143,24 @@ def test_verify_controller_tcp_offset_and_fk_check():
         )
         return NS(_arm=arm, model=model, data=data, get_joint_positions=lambda: q.copy())
 
-    checked = verify_controller_tcp_offset_and_fk(make_robot(g2_offset, sdk_tcp_172))
+    checked = verify_controller_tcp_offset_and_fk(
+        make_robot(g2_offset, sdk_tcp_172), settle_timeout_s=0.0
+    )
     assert checked["ok"] is True
     assert checked["tcp_offset_mm_rad"] == g2_offset
+    assert checked["world_offset_mm_rad"] == [0.0] * 6
     assert checked["tcp_load"] == [0.82, [0.0, 0.0, 48.0]]
     assert checked["fk_flange_pos_error_mm"] < 1e-6
 
     with pytest.raises(SafetyError, match="does not match Gripper G2"):
-        verify_controller_tcp_offset_and_fk(make_robot([0.0] * 6, sdk_tcp_zero))
+        verify_controller_tcp_offset_and_fk(
+            make_robot([0.0] * 6, sdk_tcp_zero), settle_timeout_s=0.0
+        )
 
     with pytest.raises(SafetyError, match="disagrees with calibrated MuJoCo link6"):
-        verify_controller_tcp_offset_and_fk(make_robot(g2_offset, sdk_tcp_zero))
+        verify_controller_tcp_offset_and_fk(
+            make_robot(g2_offset, sdk_tcp_zero), settle_timeout_s=0.0
+        )
 
 
 def test_flange_yaw_180_mount_rotates_translation_and_orientation():

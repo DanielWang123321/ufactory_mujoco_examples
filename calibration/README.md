@@ -9,11 +9,12 @@ Paths can be changed in `examples/<task>/config.yaml` or with
 
 | File | Content | How to get it |
 | :--- | :--- | :--- |
-| `xarm6_kinematics.yaml` | Kinematic calibration of your xArm 6, bound to its serial number | `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/`, then rename the output to `xarm6_kinematics.yaml` |
+| `xarm6_kinematics_<SN>.yaml` | Kinematic calibration of your xArm 6, bound to its full serial number (`SN[2:6] >= 1305`) | Auto-synced into `calibration/` on hardware connect when `robot.calibration: null` (read-only controller FK identification, no motion); or run `ufactory-mujoco export-calibration <robot_ip> --output-dir calibration` manually |
 | `eye_in_hand.yaml` | Camera intrinsics and the camera pose in the flange frame | Any eye-in-hand calibration tool; write the result in the format of [`eye_in_hand.example.yaml`](eye_in_hand.example.yaml) |
 
-`sdk-sim` and `real` refuse to run if the serial number in `xarm6_kinematics.yaml` does not match
-the connected robot.
+Simulation (`--mode sim`) uses the nominal MJCF model unless `--calibration` (or `robot.calibration`) is set.
+Hardware modes (`dry-run`, `sdk-sim`, `real`) verify the controller SN batch and match the serial number
+when an explicit YAML is passed; otherwise they automatically reuse or update `calibration/xarm6_kinematics_<SN>.yaml`.
 
 With `camera.handeye: null`, `realsense` selects [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml),
 and `orbbec` selects `eye_in_hand.yaml`. An explicit config path or `--handeye` overrides this.
@@ -33,5 +34,6 @@ Zero SDK distortion coefficients use the pinhole model, including D435i's zero i
 unsupported nonzero models are rejected. The depth scale comes from the SDK, not the hand-eye file.
 After changing the mounting, check the table in the base frame (height error target ≤5 mm) before task execution.
 
-Tests use the tracked hand-eye examples and the sample kinematic calibration shipped with
-`ufactory_mujoco`; `pytest` needs no camera SDK, hardware, or local calibration.
+Tests use the tracked hand-eye examples and deterministic synthetic kinematic calibrations derived from
+the upstream nominal MJCF chain (`tests/_helpers.py`); `pytest` needs no camera SDK, hardware, sibling
+`calibrations/` directory, or local calibration files.

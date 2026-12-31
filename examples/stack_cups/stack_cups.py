@@ -14,7 +14,7 @@ from typing import Any
 
 import mujoco
 import numpy as np
-from ufactory_mujoco.calibration import KinematicsCalibration
+from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_calibration
 from ufactory_mujoco.grippers import bodies_in_contact
 
 from common import cli
@@ -149,7 +149,7 @@ class StackCupRobot(TaskSimRobot):
         self,
         *,
         viewer: bool,
-        calibration: KinematicsCalibration | None = None,
+        calibration: KinematicsCalibration | str | Path | None = None,
         scene: str | Path = SCENE,
     ):
         super().__init__(scene, viewer=viewer, calibration=calibration)
@@ -628,6 +628,10 @@ def _run(args) -> None:
         robot_kwargs: dict[str, Any] = {"viewer": not opts.headless}
         if scene_path != SCENE:
             robot_kwargs["scene"] = scene_path
+        if opts.calibration_path:
+            robot_kwargs["calibration"] = load_kinematics_calibration(
+                opts.calibration_path, robot="xarm6"
+            )
         with StackCupRobot(**robot_kwargs) as robot:
             metrics = run_stack_cups(
                 robot,

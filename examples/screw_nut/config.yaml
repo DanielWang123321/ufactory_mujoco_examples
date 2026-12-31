@@ -4,7 +4,7 @@ headless: false   # true: run the simulation / digital twin without the viewer
 
 robot:
   ip: "192.168.1.60"
-  calibration: "calibration/xarm6_kinematics.yaml"   # see calibration/README.md
+  calibration: null   # null: auto-sync from controller FK into calibration/ (sim uses nominal); or explicit YAML path
 
 camera:
   type: realsense   # realsense: D435/D435i 1280x720@30; orbbec: Gemini 305 1280x800@30

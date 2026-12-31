@@ -34,20 +34,18 @@ Objects are moved only through simulated contacts (no welds or attachments). Eve
 
 ## Installation
 
-This repository uses robot models, IK, collision checking, and safety checks from [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco). Clone both repositories into the same folder:
+This repository uses robot models, IK, collision checking, and safety checks from [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco). Install `ufactory-mujoco` from PyPI (recommended) or clone both repositories into the same folder:
 
 ```bash
-mkdir workspace && cd workspace
-git clone https://github.com/DanielWang123321/ufactory_mujoco.git
 git clone https://github.com/DanielWang123321/ufactory_mujoco_examples.git
-
 cd ufactory_mujoco_examples
-pip install -e ".[dev]"          # simulation + tests
+pip install "ufactory-mujoco>=0.3.1"           # or clone ../ufactory_mujoco beside this repo
+pip install -e ".[dev]"                        # simulation + tests
 pip install "torch>=2.8" && pip install -e ".[rl,dev]"   # + optional RL examples (Python 3.14 needs torch>=2.9)
-pip install -e ".[dev,real]"     # + xArm, RealSense, and Orbbec SDKs (camera imports are lazy)
+pip install -e ".[dev,real]"                   # + xArm (>=1.18.20), RealSense, and Orbbec SDKs (lazy camera imports)
 ```
 
-`ufactory_mujoco` does not need to be installed: `common/paths.py` adds the sibling checkout to `sys.path`, and `common/camera_models.py` composes robot and wrist-camera scenes at runtime via `ufactory_mujoco.compose`.
+`common/paths.py` checks `UFACTORY_MUJOCO_ROOT`, then an installed `ufactory_mujoco` package, and finally falls back to a sibling `../ufactory_mujoco` checkout. `common/camera_models.py` composes robot and wrist-camera scenes at runtime via `ufactory_mujoco.compose`.
 
 ## Usage
 
@@ -81,8 +79,8 @@ For acceptance, run single cup, two cups (`--num-cups 2`), three cups (`--num-cu
 ## Hardware setup
 
 1. **Calibration files** in [`calibration/`](calibration/README.md):
-   - `xarm6_kinematics.yaml`: kinematic calibration read from your xArm controller with `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/`;
-   - D435: [`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml), 20-pose Bundle Adjustment flange-to-color-optical extrinsics for the local D435i mounting (verified at startup with Gripper G2 SDK `tcp_offset = [0, 0, 172, 0, 0, 0]`); see [calibration notes](calibration/README.md) before changing the bracket.
+   - Kinematic calibration (`xarm6_kinematics_<SN>.yaml`): with `robot.calibration: null` (default), hardware modes automatically verify the SN batch (`xArm 6`: `SN[2:6] >= 1305`), run read-only controller FK identification, and save/update `calibration/xarm6_kinematics_<SN>.yaml`. Pass `--calibration <path>` to override, or run `ufactory-mujoco export-calibration <robot_ip> --output-dir calibration` manually;
+   - D435: [`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml), 20-pose Bundle Adjustment flange-to-color-optical extrinsics for the local D435i mounting (verified at startup with Gripper G2 SDK `tcp_offset = [0, 0, 172, 0, 0, 0]` and `world_offset`); see [calibration notes](calibration/README.md) before changing the bracket.
    - Gemini: `eye_in_hand.yaml` (format: [`eye_in_hand.example.yaml`](calibration/eye_in_hand.example.yaml)).
 2. **Robot IP**: `robot.ip` in `config.yaml` or `--ip` (default `192.168.1.60`).
 3. **Camera**: connect the selected camera to USB 3. Install RealSense udev rules using the [official Linux instructions](https://github.com/realsenseai/librealsense/blob/master/doc/installation.md) if required. For Gemini 305, install the rules shipped with `pyorbbecsdk2`:

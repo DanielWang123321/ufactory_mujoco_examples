@@ -6,12 +6,12 @@ import mujoco
 import numpy as np
 import pytest
 import yaml
-from ufactory_mujoco.calibration import load_kinematics_calibration
+from _helpers import load_synthetic_calibration
 from ufactory_mujoco.grippers import bodies_in_contact
 from ufactory_mujoco.safety import SafetyError, enforce_single_cycle
 
 from common.motion import interpolate_waypoint_chain
-from common.paths import DEFAULT_HANDEYE_YAML, SAMPLE_CALIBRATION_YAML
+from common.paths import DEFAULT_HANDEYE_YAML
 from examples.pick_cup import perception, sim2real
 from examples.pick_cup import pick_cup as demo
 
@@ -350,7 +350,7 @@ def test_pick_cup_trajectory_smooth_deceleration_and_soft_landing():
     assert sim2real.REAL_GRASP_FORCE_PCT == pytest.approx(5.0)
     assert sim2real.REAL_GRASP_SPEED_PCT == pytest.approx(10.0)
 
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     cup_pose = perception.pose_estimate_from_manual(0.46, -0.07, 140.0)
     q_obs = np.array([0.0, -0.453, -0.517, 0.0, 0.970, 0.0], dtype=np.float64)
     report = sim2real.run_digital_twin_check(

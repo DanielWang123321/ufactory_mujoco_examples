@@ -31,7 +31,7 @@ classifiers = [
 [project.optional-dependencies]
 # Hardware modes (dry-run / sdk-sim / real); camera SDKs are imported lazily.
 real = [
-    "xarm-python-sdk>=1.18",
+    "xarm-python-sdk>=1.18.20",
     "pyorbbecsdk2>=2.1",
     "pyrealsense2>=2.58.3.10794,<3",
 ]
@@ -62,7 +62,7 @@ namespaces = false
 "examples.rl.pick_place" = ["train_config.yaml"]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "tests"]
 testpaths = ["assets", "examples", "tests"]
 norecursedirs = ["dev", "build", "outputs"]
 markers = [

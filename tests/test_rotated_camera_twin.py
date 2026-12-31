@@ -4,8 +4,9 @@
 
 import numpy as np
 import pytest
+from _helpers import load_synthetic_calibration
 
-from common.paths import DEFAULT_HANDEYE_YAML, SAMPLE_CALIBRATION_YAML
+from common.paths import DEFAULT_HANDEYE_YAML
 from common.vision import cup_grasp_yaw_offset, load_handeye_calibration, solve_camera_lookdown_q
 from examples.pick_cup import perception, sim2real
 
@@ -13,7 +14,7 @@ from examples.pick_cup import perception, sim2real
 @pytest.mark.parametrize("near", [False, True])
 def test_rotated_camera_pick_twin_check_preserves_clearance_and_release(near):
     path = DEFAULT_HANDEYE_YAML.with_name("eye_in_hand.d435.yaw180.example.yaml")
-    calibration = sim2real.load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calibration = load_synthetic_calibration("xarm6")
     pose = perception.pose_estimate_from_manual(0.284, 0.013, 72.6)
     q_obs = np.array([-0.01048, -0.45906, -1.41007, 0.00862, 1.86947, -0.00069])
     assert cup_grasp_yaw_offset(load_handeye_calibration(path)) == np.pi

@@ -23,7 +23,6 @@ from common.camera_models import (
     resolve_camera_model,
 )
 from common.paths import (
-    DEFAULT_CALIBRATION_YAML,
     DEFAULT_ROBOT_IP,
     default_handeye_path,
     resolve_repo_path,
@@ -64,7 +63,11 @@ def build_parser(description: str | None, *, default_config: Path) -> argparse.A
         help="Run MuJoCo without the viewer window",
     )
     parser.add_argument("--ip", default=None, help="xArm controller IP")
-    parser.add_argument("--calibration", default=None, help="xArm kinematic calibration YAML")
+    parser.add_argument(
+        "--calibration",
+        default=None,
+        help="Optional xArm kinematic calibration YAML (hardware auto-syncs into calibration/ when omitted; sim uses nominal)",
+    )
     parser.add_argument("--handeye", default=None, help="Eye-in-Hand calibration YAML")
     parser.add_argument(
         "--camera-type",
@@ -120,7 +123,7 @@ class RunOptions:
     mode: str
     headless: bool
     ip: str
-    calibration_path: str
+    calibration_path: str | None
     handeye_path: str
     camera_type: str
     camera_model: str
@@ -145,15 +148,17 @@ def resolve_run_options(args: argparse.Namespace) -> RunOptions:
     raw_camera_model = _pick(args.camera_model, cam_cfg.get("model", DEFAULT_CAMERA_MODEL))
     camera_model = resolve_camera_model(camera_type, raw_camera_model)
     handeye_default = default_handeye_path(camera_type)
+    raw_calib = _pick(args.calibration, robot_cfg.get("calibration"))
+    calib_str = (
+        str(resolve_repo_path(str(raw_calib).strip()))
+        if raw_calib is not None and str(raw_calib).strip()
+        else None
+    )
     return RunOptions(
         mode=str(_pick(args.mode, cfg.get("mode", "sim"))),
         headless=bool(_pick(args.headless, cfg.get("headless", False))),
         ip=str(_pick(args.ip, robot_cfg.get("ip", DEFAULT_ROBOT_IP))),
-        calibration_path=str(
-            resolve_repo_path(
-                _pick(args.calibration, robot_cfg.get("calibration", DEFAULT_CALIBRATION_YAML))
-            )
-        ),
+        calibration_path=calib_str,
         handeye_path=str(
             resolve_repo_path(_pick(args.handeye, cam_cfg.get("handeye")) or handeye_default)
         ),

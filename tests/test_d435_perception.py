@@ -8,8 +8,9 @@ import mujoco
 import numpy as np
 import pytest
 import yaml
+from _helpers import load_synthetic_calibration
 
-from common.paths import DEFAULT_HANDEYE_YAML, SAMPLE_CALIBRATION_YAML
+from common.paths import DEFAULT_HANDEYE_YAML
 from common.sim2real import flange_pose
 from common.vision import PerceptionError
 from examples.pick_cup import perception as pick
@@ -80,7 +81,7 @@ class Scene:
 )
 def test_d435_near_camera_ik_keeps_migrated_optical_center(task, z):
     pipeline = importlib.import_module(f"examples.{task}.sim2real")
-    calibration = pipeline.load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calibration = load_synthetic_calibration("xarm6")
     seed = np.array([0.0, -0.55, -0.35, 0.0, 0.90, 0.0])
     target = (0.354, -0.011)
     kwargs = {"q_seed": seed, "calibration": calibration, "handeye_yaml": DEFAULT_HANDEYE_YAML}

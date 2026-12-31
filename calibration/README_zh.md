@@ -7,10 +7,11 @@
 
 | 文件 | 内容 | 获取方式 |
 | :--- | :--- | :--- |
-| `xarm6_kinematics.yaml` | xArm 6 运动学标定参数，绑定机械臂序列号 | `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <机械臂IP> --output-dir calibration/`，将输出文件重命名为 `xarm6_kinematics.yaml` |
+| `xarm6_kinematics_<SN>.yaml` | xArm 6 运动学标定参数，绑定完整机械臂序列号（`SN[2:6] >= 1305`） | `robot.calibration: null`（默认）时硬件模式自动只读执行控制器 FK 辨识并同步至本目录（不上使能、不运动）；也可手动执行 `ufactory-mujoco export-calibration <机械臂IP> --output-dir calibration` |
 | `eye_in_hand.yaml` | 相机内参及相机在法兰坐标系下的位姿 | 任意眼在手上标定工具，结果按 [`eye_in_hand.example.yaml`](eye_in_hand.example.yaml) 的格式填写 |
 
-若 `xarm6_kinematics.yaml` 中的序列号与所连接的机械臂不一致，`sdk-sim` 和 `real` 会拒绝运行。
+仿真模式（`--mode sim`）默认使用标称 MJCF 模型，可通过 `--calibration` 或 `robot.calibration` 显式加载单机标定。
+硬件模式（`dry-run`、`sdk-sim`、`real`）会校验 SN 批次准入；显式指定 YAML 时要求序列号与所连机械臂一致，未指定时自动复用或更新 `calibration/xarm6_kinematics_<SN>.yaml`。
 
 `camera.handeye: null` 时，`realsense` 选择 [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml)，
 `orbbec` 选择 `eye_in_hand.yaml`。显式配置路径或 `--handeye` 优先。
@@ -27,4 +28,4 @@ D435 默认外参 [`eye_in_hand.d435.yaml`](eye_in_hand.d435.yaml) 由 `camera_t
 SDK 畸变系数全零时采用针孔模型，包括本机 D435i 的零逆 Brown-Conrady；不支持的非零模型会报错。
 深度比例来自 SDK，不从手眼文件读取。安装关系改变后，先检查基座坐标系中的桌面高度，误差目标 ≤5 mm，再执行任务。
 
-测试使用纳入版本控制的手眼示例及 `ufactory_mujoco` 自带的运动学样例；`pytest` 无需相机 SDK、硬件或本机标定文件。
+测试使用纳入版本控制的手眼示例及基于上游标称 MJCF 链动态生成的确定性合成运动学标定（`tests/_helpers.py`）；`pytest` 无需相机 SDK、硬件、兄弟仓 `calibrations/` 目录或本机标定文件。

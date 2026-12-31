@@ -1,6 +1,6 @@
 # Core runtime dependencies (same ranges as pyproject.toml).
-# Also requires the sibling checkout ../ufactory_mujoco (see README).
-# Hardware modes additionally need: xarm-python-sdk>=1.18 pyorbbecsdk2>=2.1
+# Also requires ufactory-mujoco (installed package or sibling checkout ../ufactory_mujoco; see README).
+# Hardware modes additionally need: xarm-python-sdk>=1.18.20 pyorbbecsdk2>=2.1
 # and pyrealsense2>=2.58.3.10794,<3 (both camera SDKs are imported lazily).
 mujoco>=4.0.0,<5
 numpy>=2.3,<3

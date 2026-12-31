@@ -19,7 +19,7 @@ from typing import Any
 
 import mujoco
 import numpy as np
-from ufactory_mujoco.calibration import KinematicsCalibration, load_kinematics_calibration
+from ufactory_mujoco.calibration import KinematicsCalibration
 from ufactory_mujoco.kinematics import solve_ik
 from ufactory_mujoco.planning import CollisionChecker
 from ufactory_mujoco.safety import (
@@ -39,7 +39,6 @@ from common.motion import (
 )
 from common.paths import (
     BUILD_DIR,
-    DEFAULT_CALIBRATION_YAML,
     DEFAULT_HANDEYE_YAML,
     DEFAULT_ROBOT_IP,
 )
@@ -47,6 +46,7 @@ from common.sim2real import (
     camera_run_context,
     flange_pose,
     make_collision_checker,
+    open_calibrated_xarm,
     pipeline_error_report,
     record_camera_frame,
     save_rgbd_capture,
@@ -459,7 +459,7 @@ def run_sim2real_pipeline(
     mode: str,
     thread_turns: float = task.DEFAULT_THREAD_TURNS,
     ip: str = DEFAULT_ROBOT_IP,
-    calibration_path: str | Path = DEFAULT_CALIBRATION_YAML,
+    calibration_path: str | Path | None = None,
     handeye_path: str | Path | None = None,
     camera_type: str = "realsense",
     camera_model: str = "auto",
@@ -493,19 +493,30 @@ def run_sim2real_pipeline(
         "completed": False,
         **camera_context,
     }
-    calib = load_kinematics_calibration(calibration_path, robot="xarm6")
 
     with (
         pipeline_error_report(report_path, report_data),
-        XArmRobot(
+        open_calibrated_xarm(
             ip,
             robot="xarm6",
             gripper="gripper_g2",
             model_path=active_scene,
-            calibration=calib,
+            calibration_path=calibration_path,
             read_only=True,
-        ) as robot,
+            robot_cls=XArmRobot,
+        ) as (robot, calib, calib_status),
     ):
+        report_data.update(
+            {
+                "calibration_path": str(calib.source_path),
+                "calibration_sync_status": calib_status,
+                "calibration_sha256": calib.sha256,
+            }
+        )
+        print(
+            f"[kinematics] calibration={calib.source_path} ({calib_status}, SN={calib.serial_number})",
+            flush=True,
+        )
         tcp_check = verify_controller_tcp_offset_and_fk(robot)
         report_data["controller_tcp_check"] = tcp_check
         print(
@@ -577,6 +588,7 @@ def run_sim2real_pipeline(
                         trajectory_ok=True,
                         confirm_real=bool(confirm_real),
                         cycles=cycles,
+                        bound_connection=robot,
                     )
                     robot.unlock_motion(verified_motion)
                     report_data["lifted_to_overview"] = True
@@ -841,6 +853,7 @@ def _execute_real(
             trajectory_ok=twin_report.ok,
             confirm_real=bool(confirm_real),
             cycles=cycles,
+            bound_connection=robot,
         )
         robot.unlock_motion(verified_motion)
     elif not (twin_report.ok and confirm_real and cycles == 1):

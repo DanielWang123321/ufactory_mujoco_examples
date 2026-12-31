@@ -6,8 +6,9 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
+from _helpers import load_synthetic_calibration
 
-from common.paths import DEFAULT_HANDEYE_YAML, REPO_ROOT, SAMPLE_CALIBRATION_YAML
+from common.paths import DEFAULT_HANDEYE_YAML, REPO_ROOT
 from common.sim2real import camera_run_context
 from examples.pick_cup import perception, sim2real
 
@@ -17,7 +18,7 @@ def test_near_measurement_uses_live_metadata_and_retreats_on_failure(monkeypatch
     initial = perception.pose_estimate_from_manual(0.40, -0.04, 0.0)
     refined = perception.pose_estimate_from_manual(0.41, -0.04, 2.0)
     q_obs, q_hover = np.zeros(6), np.ones(6) * 0.1
-    calibration = sim2real.load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calibration = load_synthetic_calibration("xarm6")
     robot = NS(model=None, data=None, get_joint_positions=lambda: q_hover.copy())
     metadata = {
         "width": 640,

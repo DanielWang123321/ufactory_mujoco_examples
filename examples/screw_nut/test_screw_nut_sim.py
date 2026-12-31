@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from types import SimpleNamespace as NS
 
 import mujoco
 import numpy as np
 import pytest
 import yaml
-from ufactory_mujoco.calibration import apply_calibration_to_model, load_kinematics_calibration
+from _helpers import load_synthetic_calibration
+from ufactory_mujoco.calibration import apply_calibration_to_model
 from ufactory_mujoco.kinematics import solve_ik
 from ufactory_mujoco.safety import SafetyError
 
@@ -19,9 +21,7 @@ from common.camera_models import resolve_task_scene
 from common.geometry import GRIP_DOWN_QUAT
 from common.motion import interpolate_waypoint_chain
 from common.paths import (
-    DEFAULT_CALIBRATION_YAML,
     DEFAULT_HANDEYE_YAML,
-    SAMPLE_CALIBRATION_YAML,
     SAMPLE_HANDEYE_YAML,
 )
 from common.sim import TaskError
@@ -151,7 +151,7 @@ def test_j6_high_turn_headroom_within_360_limits() -> None:
 
 def test_screw_nut_trajectory_smooth_deceleration_and_soft_landing() -> None:
     """Verify common.motion trajectory interpolation provides zero endpoint vel, bounded acc, and soft-landing."""
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     nut_est, screw_est = perception.pose_estimates_from_manual(
         (0.3538, -0.0114),
         0.0,
@@ -225,7 +225,7 @@ def test_pre_grasp_missing_nut_or_empty_grasp_aborts(monkeypatch) -> None:
 
 def test_lookdown_camera_and_synthetic_rgbd_closed_loop(tmp_path) -> None:
     """Verify solve_camera_lookdown_q alignment, look-down nut/screw refinement, and post-thread verification."""
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     handeye = perception.load_handeye_calibration(SAMPLE_HANDEYE_YAML)
     x_fc = np.asarray(handeye["extrinsics"]["X_flange_cam"], dtype=np.float64)
     q_seed = np.array([0.0, -0.55, -0.35, 0.0, 0.90, 0.0], dtype=np.float64)
@@ -414,7 +414,7 @@ def test_z_axis_closed_loop_adaptation_under_slip() -> None:
     assert metrics["joint_limits"]["within_limits"] is True
 
     # shift_waypoints_z must move the TCP vertically and keep J6.
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     checker = sim2real.make_screw_nut_collision_checker(calib)
     stroke0 = wps.stroke_waypoints[0]
     shifted = sim2real.shift_waypoints_z(checker, stroke0, 0.0036)
@@ -428,7 +428,7 @@ def test_z_axis_closed_loop_adaptation_under_slip() -> None:
 
 def test_low_pose_overview_lift_check_and_retreat_on_failure(monkeypatch, tmp_path) -> None:
     """Real mode lifts safely from low TCP Z (~150 mm) and retreats to q_obs if overview fails."""
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     model = mujoco.MjModel.from_xml_path(str(resolve_task_scene(demo.SCENE)))
     data = mujoco.MjData(model)
     apply_calibration_to_model(model, calib, data)
@@ -452,6 +452,7 @@ def test_low_pose_overview_lift_check_and_retreat_on_failure(monkeypatch, tmp_pa
             self.model = model
             self.data = mujoco.MjData(model)
             self.serial_number = calib.serial_number
+            self.calibration = calib
             self.motion_unlocked = False
             self.q_cur = q_low.copy()
 
@@ -490,8 +491,12 @@ def test_low_pose_overview_lift_check_and_retreat_on_failure(monkeypatch, tmp_pa
         robot.q_cur = np.asarray(wps[-1], dtype=np.float64).copy()
         return np.asarray(wps)
 
-    monkeypatch.setattr(sim2real, "XArmRobot", FakeRobot)
-    monkeypatch.setattr(sim2real, "load_kinematics_calibration", lambda *a, **kw: calib)
+    @contextmanager
+    def fake_open_xarm(*args, **kwargs):
+        with FakeRobot(*args, **kwargs) as fake:
+            yield fake, calib, "explicit"
+
+    monkeypatch.setattr(sim2real, "open_calibrated_xarm", fake_open_xarm)
     monkeypatch.setattr(
         sim2real,
         "verify_controller_tcp_offset_and_fk",
@@ -556,7 +561,7 @@ def test_low_pose_overview_lift_check_and_retreat_on_failure(monkeypatch, tmp_pa
 
 def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_path) -> None:
     """If post_verify camera capture fails (e.g. USB disconnect), the arm still returns to q_obs."""
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     checker = sim2real.make_screw_nut_collision_checker(calib)
     model = checker.model
     data = mujoco.MjData(model)
@@ -660,10 +665,7 @@ def test_post_verify_camera_error_returns_arm_to_start_pose(monkeypatch, tmp_pat
 
 def test_digital_twin_check_shoulder_seating_stability() -> None:
     """Shoulder seating stop must keep 10-turn twin check stable across small q_init perturbations."""
-    calib_path = (
-        DEFAULT_CALIBRATION_YAML if DEFAULT_CALIBRATION_YAML.is_file() else SAMPLE_CALIBRATION_YAML
-    )
-    calib = load_kinematics_calibration(calib_path, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     nut_est = perception.NutPoseEstimate(
         xy_m=(0.401036, 0.076045),
         yaw_deg=10.77,
@@ -707,7 +709,7 @@ def test_digital_twin_check_shoulder_seating_stability() -> None:
 
 def test_real_initial_pilot_z_offset_avoids_screw_tip_jam_and_seats(monkeypatch, tmp_path) -> None:
     """Real execution must land at +5.5 mm pilot height and add extra strokes down to the seat."""
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     checker = sim2real.make_screw_nut_collision_checker(calib)
     model = checker.model
     data = mujoco.MjData(model)
@@ -819,7 +821,7 @@ def _run_fake_execute_real(
     screw_est: perception.ScrewPoseEstimate,
     gap_fn,
 ):
-    calib = load_kinematics_calibration(SAMPLE_CALIBRATION_YAML, robot="xarm6")
+    calib = load_synthetic_calibration("xarm6")
     checker = sim2real.make_screw_nut_collision_checker(calib)
     model = checker.model
     data = mujoco.MjData(model)

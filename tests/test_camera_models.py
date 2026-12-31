@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import yaml
 from ufactory_mujoco.compose import initial_keyframe, load_model
-from ufactory_mujoco.robots import model_dir
+from ufactory_mujoco.robots import WHEEL_EXCLUDED_CAMERAS, model_dir
 
 from common.camera_models import (
     SUPPORTED_CAMERA_MODELS,
@@ -46,6 +46,11 @@ EXPECTED_CAM_MASS_KG = {
 }
 
 
+def _is_wheel_excluded_and_missing(part: str) -> bool:
+    """True when an upstream wheel-excluded camera mesh is absent (PyPI install without source checkout)."""
+    return part in WHEEL_EXCLUDED_CAMERAS and not (model_dir(part) / f"{part}.xml").is_file()
+
+
 def _reset_initial_pose(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     """Reset to the model's collision-free initial keyframe while preserving free-body qpos0."""
     key_id = initial_keyframe(model)
@@ -66,6 +71,8 @@ def _reset_initial_pose(model: mujoco.MjModel, data: mujoco.MjData) -> None:
 
 def test_upstream_camera_assets_are_composed_without_local_copies():
     for entry in UPSTREAM_PARTS:
+        if _is_wheel_excluded_and_missing(entry):
+            continue
         resolved = model_dir(entry).resolve()
         assert (resolved / f"{entry}.xml").is_file()
         scene_xml = resolved / "scene.xml"
@@ -74,6 +81,8 @@ def test_upstream_camera_assets_are_composed_without_local_copies():
         assert model.ngeom > 0
 
     for cam in CAM_NAMES:
+        if _is_wheel_excluded_and_missing(cam):
+            continue
         composed = load_model(f"camera_stand_with_{cam}")
         assert composed.ngeom > 0
 
@@ -88,6 +97,8 @@ def test_upstream_camera_assets_are_composed_without_local_copies():
 @pytest.mark.parametrize("task", TASKS)
 @pytest.mark.parametrize("cam_model", SUPPORTED_CAMERA_MODELS)
 def test_all_examples_compile_with_every_camera_model(task: str, cam_model: str):
+    if _is_wheel_excluded_and_missing(cam_model):
+        pytest.skip(f"{cam_model!r} is excluded from the PyPI wheel")
     base_scene = REPO_ROOT / "examples" / task / "scene.xml"
     scene_path = resolve_task_scene(base_scene, camera_type="realsense", camera_model=cam_model)
     assert scene_path.is_file()
@@ -246,13 +257,23 @@ def test_task_sim_cli_uses_configured_camera_scene(task: str, tmp_path, monkeypa
     monkeypatch.setattr(demo, run_fn_name, lambda *_a, **_kw: {"ok": True})
 
     cfg = tmp_path / "cfg.yaml"
-    cfg.write_text(
-        yaml.safe_dump({"mode": "sim", "headless": True, "camera": {"type": "orbbec"}}),
-        encoding="utf-8",
-    )
+    if _is_wheel_excluded_and_missing("gemini_305"):
+        cfg.write_text(
+            yaml.safe_dump(
+                {"mode": "sim", "headless": True, "camera": {"type": "orbbec", "model": "d405"}}
+            ),
+            encoding="utf-8",
+        )
+        expected_scene = "scene_d405.xml"
+    else:
+        cfg.write_text(
+            yaml.safe_dump({"mode": "sim", "headless": True, "camera": {"type": "orbbec"}}),
+            encoding="utf-8",
+        )
+        expected_scene = "scene_gemini_305.xml"
     report_path = tmp_path / "sim.json"
     assert demo.main(["--config", str(cfg), "--report", str(report_path)]) == 0
-    assert seen[-1].name == "scene_gemini_305.xml"
+    assert seen[-1].name == expected_scene
 
 
 def test_apply_handeye_mount_syncs_yaw180_camera_stand():
@@ -290,7 +311,8 @@ def test_offscreen_wrist_render_distinguishes_all_camera_models():
     vis_dir.mkdir(parents=True, exist_ok=True)
     renders: dict[str, np.ndarray] = {}
 
-    for cam_model in SUPPORTED_CAMERA_MODELS:
+    models_to_render = [m for m in SUPPORTED_CAMERA_MODELS if not _is_wheel_excluded_and_missing(m)]
+    for cam_model in models_to_render:
         scene_path = resolve_task_scene(base_scene, camera_type="realsense", camera_model=cam_model)
         model = mujoco.MjModel.from_xml_path(str(scene_path))
         data = mujoco.MjData(model)
@@ -318,8 +340,8 @@ def test_offscreen_wrist_render_distinguishes_all_camera_models():
         assert cv2.imwrite(str(vis_dir / f"wrist_{cam_model}.png"), bgr)
         renders[cam_model] = rgb.astype(np.float32)
 
-    for i, a in enumerate(SUPPORTED_CAMERA_MODELS):
-        for b in SUPPORTED_CAMERA_MODELS[i + 1 :]:
+    for i, a in enumerate(models_to_render):
+        for b in models_to_render[i + 1 :]:
             diff = np.abs(renders[a] - renders[b])
             changed_px = int(np.count_nonzero(np.max(diff, axis=2) > 8.0))
             assert changed_px > 500, (

@@ -34,20 +34,18 @@
 
 ## 安装
 
-本仓库使用 [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco) 中的机器人模型、逆解、碰撞检测和安全检查。将两个仓库克隆到同一目录：
+本仓库使用 [`ufactory_mujoco`](https://github.com/DanielWang123321/ufactory_mujoco) 中的机器人模型、逆解、碰撞检测和安全检查。推荐直接从 PyPI 安装 `ufactory-mujoco`，也可将两个仓库克隆到同一目录：
 
 ```bash
-mkdir workspace && cd workspace
-git clone https://github.com/DanielWang123321/ufactory_mujoco.git
 git clone https://github.com/DanielWang123321/ufactory_mujoco_examples.git
-
 cd ufactory_mujoco_examples
-pip install -e ".[dev]"          # 仿真 + 测试
+pip install "ufactory-mujoco>=0.3.1"           # 或将 ufactory_mujoco 克隆至同级目录 ../ufactory_mujoco
+pip install -e ".[dev]"                        # 仿真 + 测试
 pip install "torch>=2.8" && pip install -e ".[rl,dev]"   # + 可选 RL 示例（Python 3.14 需 torch>=2.9）
-pip install -e ".[dev,real]"     # + xArm、RealSense 和 Orbbec SDK（相机 SDK 延迟导入）
+pip install -e ".[dev,real]"                   # + xArm（>=1.18.20）、RealSense 和 Orbbec SDK（相机 SDK 延迟导入）
 ```
 
-`ufactory_mujoco` 无需安装：`common/paths.py` 会将兄弟仓库加入 `sys.path`，`common/camera_models.py` 在运行时通过 `ufactory_mujoco.compose` 动态组合机械臂与腕部相机场景。
+`common/paths.py` 按 `UFACTORY_MUJOCO_ROOT` 环境变量、已安装的 `ufactory_mujoco` 包、同级源码仓 `../ufactory_mujoco` 的顺序解析依赖；`common/camera_models.py` 在运行时通过 `ufactory_mujoco.compose` 动态组合机械臂与腕部相机场景。
 
 ## 使用
 
@@ -81,8 +79,8 @@ python -m examples.pick_cup --mode dry-run --camera-type orbbec
 ## 硬件配置
 
 1. **标定文件**，放在 [`calibration/`](calibration/README_zh.md)：
-   - `xarm6_kinematics.yaml`：用 `PYTHONPATH=../ufactory_mujoco python -m ufactory_mujoco export-calibration <robot_ip> --output-dir calibration/` 从 xArm 控制器导出的运动学标定；
-   - D435：[`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml)，本机 D435i 经 20 点 Bundle Adjustment 实测的法兰到彩色光学坐标系外参（配合控制器 Gripper G2 `tcp_offset = [0, 0, 172, 0, 0, 0]` 参数校验）；更改支架前参阅[标定说明](calibration/README_zh.md)。
+   - 运动学标定（`xarm6_kinematics_<SN>.yaml`）：`robot.calibration: null`（默认）时，硬件模式会自动校验 SN 批次（`xArm 6` 要求 `SN[2:6] >= 1305`）、执行只读控制器 FK 辨识，并将结果同步至本仓库 `calibration/xarm6_kinematics_<SN>.yaml`；也可用 `--calibration <path>` 显式覆盖，或手动运行 `ufactory-mujoco export-calibration <robot_ip> --output-dir calibration`；
+   - D435：[`eye_in_hand.d435.yaml`](calibration/eye_in_hand.d435.yaml)，本机 D435i 经 20 点 Bundle Adjustment 实测的法兰到彩色光学坐标系外参（配合控制器 Gripper G2 `tcp_offset = [0, 0, 172, 0, 0, 0]` 与 `world_offset` 校验）；更改支架前参阅[标定说明](calibration/README_zh.md)。
    - Gemini：`eye_in_hand.yaml`（格式见 [`eye_in_hand.example.yaml`](calibration/eye_in_hand.example.yaml)）。
 2. **机械臂 IP**：`config.yaml` 中的 `robot.ip` 或 `--ip`（默认 `192.168.1.60`）。
 3. **相机**：所选相机接 USB 3 接口。RealSense 按[官方 Linux 说明](https://github.com/realsenseai/librealsense/blob/master/doc/installation.md)配置 udev；Gemini 305 使用 `pyorbbecsdk2` 自带的规则：
