@@ -39,6 +39,14 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.6",
 ]
+# Pre-install torch>=2.8 matching your platform before installing [rl].
+rl = [
+    "rsl-rl-lib>=5.5.0,<7",
+    "tensordict>=0.7.0",
+    "stable-baselines3>=2.4,<3",
+    "gymnasium>=1.0,<2",
+    "tensorboard",
+]
 
 [project.urls]
 # Repository locations (update here when the repositories move).
@@ -49,9 +57,17 @@ Dependencies = "https://github.com/DanielWang123321/ufactory_mujoco"
 include = ["common*", "examples*"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"examples.rl.reach" = ["train_config.yaml"]
+"examples.rl.pick_place" = ["train_config.yaml"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["assets", "examples", "tests"]
+norecursedirs = ["dev", "build", "outputs"]
+markers = [
+    "rl: requires torch and RL optional dependencies (pip install -e '.[rl]')",
+]
 
 [tool.ruff]
 line-length = 100

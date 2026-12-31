@@ -12,6 +12,9 @@ The following third-party material is used or referenced:
    camera_stand, and depth camera (D405, D435, Gemini 305, ZED X Nano) atomic MJCF models and meshes
    assembled at runtime via ``ufactory_mujoco.compose``, kinematic calibration, inverse kinematics,
    collision checking, trajectory planning, and Sim-to-Real safety checks.
+   The basic simulation demos in ``examples/basics/`` and the RL engine, adapters, and tasks in
+   ``examples/rl/`` were migrated from ``ufactory_mujoco`` (MIT, Copyright UFACTORY Inc.) and are
+   redistributed here under the BSD 3-Clause License.
 
 2. camera_tool - https://github.com/DanielWang123321/camera_tool
    License: MIT (Copyright (c) 2026 UFACTORY Camera Calibration Contributors)
@@ -19,8 +22,9 @@ The following third-party material is used or referenced:
    calibration/eye_in_hand.d435.yaml.
 
 Runtime dependencies (installed separately, not redistributed): MuJoCo (Apache-2.0),
-NumPy, SciPy, OpenCV, PyYAML, xArm-Python-SDK (BSD-3-Clause), pyrealsense2 (Apache-2.0), and
-pyorbbecsdk (Apache-2.0).
+NumPy, SciPy, OpenCV, PyYAML, xArm-Python-SDK (BSD-3-Clause), pyrealsense2 (Apache-2.0),
+pyorbbecsdk (Apache-2.0), and (for optional ``[rl]``) PyTorch (BSD-3-Clause), RSL-RL (BSD-3-Clause),
+Stable-Baselines3 (MIT), Gymnasium (MIT), and TensorDict (MIT).
 
 Trademarks: xArm, Gripper G2, and UFACTORY are trademarks of UFACTORY. Intel and RealSense are
 trademarks of Intel Corporation or its subsidiaries. Orbbec and Gemini are trademarks of Orbbec

@@ -33,3 +33,29 @@ jobs:
       - name: Test
         working-directory: ufactory_mujoco_examples
         run: pytest -q
+
+  rl-cpu:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ufactory_mujoco_examples
+      - uses: actions/checkout@v4
+        with:
+          repository: DanielWang123321/ufactory_mujoco
+          path: ufactory_mujoco
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install (CPU torch + RL extras)
+        working-directory: ufactory_mujoco_examples
+        run: |
+          pip install "torch>=2.8" --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[rl,dev]"
+      - name: Test RL
+        working-directory: ufactory_mujoco_examples
+        run: pytest tests/rl -q

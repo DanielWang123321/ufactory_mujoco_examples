@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_zh.md)
 
-MuJoCo manipulation and motion-planning examples for the **UFACTORY xArm 6** with **Gripper G2**. All examples run in simulation. The cup and nut tasks also support execution on a real robot with a **RealSense D435/D435i** (default) or **Orbbec Gemini 305** wrist camera (eye-in-hand).
+MuJoCo manipulation, basic kinematics/planning, and reinforcement-learning examples for **UFACTORY** robot arms (primarily **xArm 6** with **Gripper G2**). All examples run in simulation. The cup and nut tasks also support execution on a real robot with a **RealSense D435/D435i** (default) or **Orbbec Gemini 305** wrist camera (eye-in-hand).
 
 Objects are moved only through simulated contacts (no welds or attachments). Every hardware motion is first rehearsed in a MuJoCo digital twin that uses the kinematic calibration of your robot.
 
@@ -10,6 +10,8 @@ Objects are moved only through simulated contacts (no welds or attachments). Eve
 
 | Example | Task | Docs |
 | :--- | :--- | :--- |
+| [`basics`](examples/basics) | xArm 6 Cartesian DLS IK, trajectory planning, kinematics toolkit, and bare-arm joint-space RRT-Connect (`scene_obstacles.xml`). | [EN](examples/basics/README.md) / [中文](examples/basics/README_zh.md) |
+| [`rl`](examples/rl) | Batched CPU MuJoCo RL engine (`core/`, `training/`), five-arm Reach v3, and `xarm6 + gripper_g2` Pick & Place v5 (RSL-RL / SB3, optional `[rl]`). | [EN](examples/rl/README.md) / [中文](examples/rl/README_zh.md) |
 | [`pick_cup`](examples/pick_cup) | Pick a paper cup lying on its side, flip it in the air, place it upright. | [EN](examples/pick_cup/README.md) / [中文](examples/pick_cup/README_zh.md) |
 | [`stack_cups`](examples/stack_cups) | Pick 2–3 paper cups and nest them into one stack. | [EN](examples/stack_cups/README.md) / [中文](examples/stack_cups/README_zh.md) |
 | [`screw_nut`](examples/screw_nut) | Pick a hex flange nut and thread it onto an M12 screw fixed on the table. | [EN](examples/screw_nut/README.md) / [中文](examples/screw_nut/README_zh.md) |
@@ -41,6 +43,7 @@ git clone https://github.com/DanielWang123321/ufactory_mujoco_examples.git
 
 cd ufactory_mujoco_examples
 pip install -e ".[dev]"          # simulation + tests
+pip install "torch>=2.8" && pip install -e ".[rl,dev]"   # + optional RL examples (Python 3.14 needs torch>=2.9)
 pip install -e ".[dev,real]"     # + xArm, RealSense, and Orbbec SDKs (camera imports are lazy)
 ```
 
@@ -108,16 +111,19 @@ ufactory_mujoco_examples/
 │   ├── vision.py           # hand-eye calibration, projection, camera look-down IK
 │   ├── sim2real.py         # collision checker, config hash, JSON report
 │   └── objects/            # shared object models and perception helpers (paper cup)
-├── examples/<task>/
-│   ├── __main__.py         # python -m examples.<task>
-│   ├── <task>.py           # simulation task + CLI
-│   ├── perception.py       # camera detection and post-task verification
-│   ├── sim2real.py         # digital-twin check, sdk-sim, real execution
-│   ├── scene.xml, config.yaml, assets/ (symlinks)
-│   └── test_<task>.py
+├── examples/
+│   ├── basics/             # Cartesian IK, trajectory planning, kinematics, bare-arm RRT-Connect
+│   ├── rl/                 # core/, training/, reach/, pick_place/ (optional [rl])
+│   └── <task>/
+│       ├── __main__.py     # python -m examples.<task>
+│       ├── <task>.py       # simulation task + CLI
+│       ├── perception.py   # camera detection and post-task verification
+│       ├── sim2real.py     # digital-twin check, sdk-sim, real execution
+│       ├── scene.xml, config.yaml, assets/ (symlinks)
+│       └── test_<task>.py
 ├── assets/                 # task-object meshes and generators (paper cup, screw/nut)
 ├── calibration/            # hand-eye defaults/examples and local robot calibration
-└── tests/                  # cross-task camera, perception, and digital-twin tests
+└── tests/                  # cross-task, basics, and RL (tests/rl/) regression tests
 ```
 
 ### Adding an example
@@ -131,7 +137,9 @@ ufactory_mujoco_examples/
 ## Tests
 
 ```bash
-pytest              # simulation and synthetic-image tests, no hardware needed
+pytest              # simulation, basics, and synthetic-image tests (runs tests/rl/ if [rl] is installed)
+pytest -m "not rl"  # non-RL tests only
+pytest tests/rl     # RL unit and physics tests (requires torch + [rl])
 ruff check . && ruff format --check .
 ```
 

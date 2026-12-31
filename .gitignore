@@ -8,6 +8,7 @@ dist/
 
 # Test, simulation & real-robot outputs (images, point clouds, JSON reports, logs)
 build/
+outputs/
 reports/
 logs/
 *.log

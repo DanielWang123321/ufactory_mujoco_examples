@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README_zh.md)
 
-基于 MuJoCo 的 **UFACTORY xArm 6 + Gripper G2** 操作与轨迹规划示例。所有示例均可在仿真中运行；纸杯与螺母任务也可配合腕部 **RealSense D435/D435i**（默认）或 **Orbbec Gemini 305** 相机（眼在手上）在真机上执行。
+基于 MuJoCo 的 **UFACTORY** 机械臂（以 **xArm 6 + Gripper G2** 为主）接触操作、基础运动学/规划与强化学习示例。所有示例均可在仿真中运行；纸杯与螺母任务也可配合腕部 **RealSense D435/D435i**（默认）或 **Orbbec Gemini 305** 相机（眼在手上）在真机上执行。
 
 物体只通过仿真接触被移动（不使用 weld 等附着约束）。所有真机动作都先在加载本机运动学标定参数的 MuJoCo 数字孪生中预演。
 
@@ -10,6 +10,8 @@
 
 | 示例 | 任务 | 文档 |
 | :--- | :--- | :--- |
+| [`basics`](examples/basics) | xArm 6 笛卡尔 DLS 逆解、轨迹规划、运动学工具箱与裸臂关节空间 RRT-Connect（`scene_obstacles.xml`）。 | [EN](examples/basics/README.md) / [中文](examples/basics/README_zh.md) |
+| [`rl`](examples/rl) | 批量 CPU MuJoCo RL 引擎（`core/`、`training/`）、五臂 Reach v3 与 `xarm6 + gripper_g2` Pick & Place v5（RSL-RL / SB3，可选 `[rl]`）。 | [EN](examples/rl/README.md) / [中文](examples/rl/README_zh.md) |
 | [`pick_cup`](examples/pick_cup) | 夹取侧卧纸杯，空中翻转后竖直放置。 | [EN](examples/pick_cup/README.md) / [中文](examples/pick_cup/README_zh.md) |
 | [`stack_cups`](examples/stack_cups) | 夹取 2–3 个纸杯并套叠成一摞。 | [EN](examples/stack_cups/README.md) / [中文](examples/stack_cups/README_zh.md) |
 | [`screw_nut`](examples/screw_nut) | 夹取六角法兰螺母并拧到固定在桌面的 M12 螺丝上。 | [EN](examples/screw_nut/README.md) / [中文](examples/screw_nut/README_zh.md) |
@@ -41,6 +43,7 @@ git clone https://github.com/DanielWang123321/ufactory_mujoco_examples.git
 
 cd ufactory_mujoco_examples
 pip install -e ".[dev]"          # 仿真 + 测试
+pip install "torch>=2.8" && pip install -e ".[rl,dev]"   # + 可选 RL 示例（Python 3.14 需 torch>=2.9）
 pip install -e ".[dev,real]"     # + xArm、RealSense 和 Orbbec SDK（相机 SDK 延迟导入）
 ```
 
@@ -108,16 +111,19 @@ ufactory_mujoco_examples/
 │   ├── vision.py           # 手眼标定、投影、相机俯视逆解
 │   ├── sim2real.py         # 碰撞检测器、配置哈希、JSON 报告
 │   └── objects/            # 多示例共用的物体模型与感知辅助（纸杯）
-├── examples/<task>/
-│   ├── __main__.py         # python -m examples.<task>
-│   ├── <task>.py           # 仿真任务 + 命令行入口
-│   ├── perception.py       # 相机识别与任务后视觉确认
-│   ├── sim2real.py         # 数字孪生预演、sdk-sim、真机执行
-│   ├── scene.xml, config.yaml, assets/（软链接）
-│   └── test_<task>.py
+├── examples/
+│   ├── basics/             # 笛卡尔逆解、轨迹规划、运动学工具箱、裸臂 RRT-Connect
+│   ├── rl/                 # core/、training/、reach/、pick_place/（可选 [rl]）
+│   └── <task>/
+│       ├── __main__.py     # python -m examples.<task>
+│       ├── <task>.py       # 仿真任务 + 命令行入口
+│       ├── perception.py   # 相机识别与任务后视觉确认
+│       ├── sim2real.py     # 数字孪生预演、sdk-sim、真机执行
+│       ├── scene.xml, config.yaml, assets/（软链接）
+│       └── test_<task>.py
 ├── assets/                 # 任务道具网格与生成脚本（纸杯、螺丝螺母）
 ├── calibration/            # 默认/示例手眼标定与本机机器人标定
-└── tests/                  # 跨示例相机、感知与数字孪生回归测试
+└── tests/                  # 跨示例、basics 与 RL（tests/rl/）回归测试
 ```
 
 ### 新增示例
@@ -131,7 +137,9 @@ ufactory_mujoco_examples/
 ## 测试
 
 ```bash
-pytest              # 仿真与合成图像测试，无需硬件
+pytest              # 仿真、basics 与合成图像测试（安装 [rl] 时同步运行 tests/rl/）
+pytest -m "not rl"  # 仅运行非 RL 测试
+pytest tests/rl     # RL 单元与物理测试（需要 torch + [rl]）
 ruff check . && ruff format --check .
 ```
 
